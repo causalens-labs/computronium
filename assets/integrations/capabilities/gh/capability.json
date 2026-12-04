@@ -1,0 +1,12 @@
+{
+  "secrets": [["GH_TOKEN"]],
+  "egress_hosts": ["github.com", "api.github.com", "uploads.github.com", "codeload.github.com", "*.githubusercontent.com", "*.blob.core.windows.net"],
+  "contexts": [
+    {
+      "slug": "github",
+      "category": "integrations",
+      "description": "Work with GitHub: repositories, issues and pull requests",
+      "injection": "Use the GitHub CLI gh for this task: repos, issues, pull requests, Actions, `gh api`. It authenticates with the GH_TOKEN secret: check `gh auth status`; without it, add its integration from `compc integrations list` with `compc self add-integration SLUG`, else tell the user to create one from the github template. Clone into ~/src or /tmp, never ~/workspace."
+    }
+  ]
+}

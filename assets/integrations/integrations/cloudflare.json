@@ -1,0 +1,39 @@
+{
+  "name": "Cloudflare (cf)",
+  "description": "The cf CLI with a Cloudflare API token.",
+  "capabilities": [
+    "platform:cloudflare@latest"
+  ],
+  "secrets": [
+    {
+      "kind": "credential",
+      "hosts": [
+        "api.cloudflare.com"
+      ],
+      "keys": [
+        "CLOUDFLARE_API_TOKEN"
+      ],
+      "public_keys": [
+        "CLOUDFLARE_ACCOUNT_ID"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "markdown": "## Create an API token\n\nThe worker only gets a placeholder, never the token.\n\n1. Cloudflare dashboard > Manage account > Account API tokens > Create Token. An account token outlives any one person's access. Or My Profile > API Tokens for a user token.\n2. Start from a template that fits the work, such as Edit Cloudflare Workers or Edit zone DNS, or Create Custom Token.\n3. Permissions: the least the work needs. Account resources: the one account. Zone resources: only the zones it manages.\n4. TTL: set an end date and note it. The worker loses access when it passes.\n\nCreate it and copy the token. Cloudflare shows it once. The account ID is on the account's home page, under the account name's menu > Copy account ID."
+    },
+    {
+      "key": "CLOUDFLARE_API_TOKEN",
+      "label": "API token",
+      "help": "The token Cloudflare showed once.",
+      "pattern": "^[A-Za-z0-9_-]{40,}$"
+    },
+    {
+      "key": "CLOUDFLARE_ACCOUNT_ID",
+      "label": "Account ID",
+      "help": "32 hex characters. Required with an account API token, or when the token reaches more than one account.",
+      "pattern": "^[0-9a-f]{32}$",
+      "optional": true
+    }
+  ]
+}

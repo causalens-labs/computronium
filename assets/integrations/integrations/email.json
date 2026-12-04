@@ -1,0 +1,86 @@
+{
+  "name": "Other email (IMAP/SMTP)",
+  "description": "One mailbox on any IMAP and SMTP server, with its password or an app password.",
+  "capabilities": [
+    "platform:email@latest"
+  ],
+  "secrets": [
+    {
+      "kind": "env",
+      "keys": [
+        "EMAIL_PASSWORD"
+      ],
+      "public_keys": [
+        "EMAIL_ADDRESS",
+        "EMAIL_IMAP_HOST",
+        "EMAIL_SMTP_HOST",
+        "EMAIL_USER",
+        "EMAIL_NAME",
+        "EMAIL_IMAP_PORT",
+        "EMAIL_SMTP_PORT",
+        "EMAIL_SAVE_SENT"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "markdown": "## Get a password\n\nOne integration is one mailbox. Use a dedicated mailbox where you can: the worker reads and sends everything in it.\n\n- Use an app password where the provider has them, else the mailbox password.\n- Gmail, Fastmail and iCloud have their own templates with the servers filled in.\n- Outlook.com and Microsoft 365 are not supported: they need OAuth.\n- The server and port settings are in the provider's help, often under \"IMAP\" or \"mail client setup\"."
+    },
+    {
+      "key": "EMAIL_PASSWORD",
+      "label": "Password",
+      "help": "An app password where the provider has them."
+    },
+    {
+      "key": "EMAIL_ADDRESS",
+      "label": "Address",
+      "help": "The address it sends as, also the login.",
+      "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+    },
+    {
+      "key": "EMAIL_IMAP_HOST",
+      "label": "IMAP host",
+      "help": "The provider's IMAP server, e.g. imap.example.com.",
+      "pattern": "^[A-Za-z0-9.-]+$"
+    },
+    {
+      "key": "EMAIL_SMTP_HOST",
+      "label": "SMTP host",
+      "help": "The provider's SMTP server, e.g. smtp.example.com.",
+      "pattern": "^[A-Za-z0-9.-]+$"
+    },
+    {
+      "key": "EMAIL_IMAP_PORT",
+      "label": "IMAP port",
+      "help": "993 for TLS; any other port uses STARTTLS.",
+      "pattern": "^[0-9]{1,5}$",
+      "default": "993"
+    },
+    {
+      "key": "EMAIL_SMTP_PORT",
+      "label": "SMTP port",
+      "help": "465 for TLS; any other port, e.g. 587, uses STARTTLS.",
+      "pattern": "^[0-9]{1,5}$",
+      "default": "465"
+    },
+    {
+      "key": "EMAIL_SAVE_SENT",
+      "label": "Save sent mail",
+      "help": "false where the server files sent mail itself.",
+      "pattern": "^(true|false)$",
+      "default": "true"
+    },
+    {
+      "key": "EMAIL_USER",
+      "label": "Login",
+      "help": "Only when the login is not the address.",
+      "optional": true
+    },
+    {
+      "key": "EMAIL_NAME",
+      "label": "Sender name",
+      "help": "The display name on sent mail.",
+      "optional": true
+    }
+  ]
+}

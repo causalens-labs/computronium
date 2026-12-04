@@ -1,0 +1,31 @@
+{
+  "name": "GitHub (gh)",
+  "description": "The gh CLI with a fine-grained personal access token.",
+  "capabilities": [
+    "platform:gh@latest"
+  ],
+  "secrets": [
+    {
+      "kind": "credential",
+      "hosts": [
+        "api.github.com",
+        "github.com"
+      ],
+      "keys": [
+        "GH_TOKEN"
+      ],
+      "public_keys": []
+    }
+  ],
+  "steps": [
+    {
+      "markdown": "## Create a fine-grained token\n\nThe worker only gets a placeholder, never the token.\n\n1. Sign in as the account the worker acts as. A dedicated machine user keeps its work apart from yours.\n2. Settings > Developer settings > Personal access tokens > Fine-grained tokens > Generate new token.\n3. Resource owner: the organization that owns the repos. The org must allow fine-grained tokens (org Settings > Personal access tokens). If it requires approval, the token stays pending until an org owner approves it.\n4. Repository access: Only select repositories, the ones the worker needs.\n5. Expiration: at most a year. Note the date: the worker loses access when it passes.\n\nRepository permissions, the least the work needs:\n\n- Contents: Read, or Read and write to push.\n- Pull requests: Read and write, to open and comment on them.\n- Issues: Read and write.\n- Actions: Read, for run status and logs.\n- Workflows: Read and write only to edit `.github/workflows`.\n\nGenerate it and copy the token. GitHub shows it once."
+    },
+    {
+      "key": "GH_TOKEN",
+      "label": "Token",
+      "help": "The fine-grained token, starts with github_pat_.",
+      "pattern": "^github_pat_[A-Za-z0-9_]+$"
+    }
+  ]
+}

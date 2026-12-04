@@ -1,0 +1,5 @@
+pymc
+arviz
+bambi
+# arviz-plots 0.8, which bambi holds back, imports matplotlib.style.core, removed in matplotlib 3.11.
+matplotlib<3.11

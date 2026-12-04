@@ -1,0 +1,30 @@
+{
+  "name": "GitLab (glab)",
+  "description": "The glab CLI on gitlab.com with an access token.",
+  "capabilities": [
+    "platform:gitlab@latest"
+  ],
+  "secrets": [
+    {
+      "kind": "credential",
+      "hosts": [
+        "gitlab.com"
+      ],
+      "keys": [
+        "GITLAB_TOKEN"
+      ],
+      "public_keys": []
+    }
+  ],
+  "steps": [
+    {
+      "markdown": "## Create an access token\n\nThe worker only gets a placeholder, never the token. For a self-managed GitLab use Custom, with your GitLab's hostname as host and public key `GITLAB_HOST`.\n\nWhich token:\n\n- A project or group access token acts as a bot scoped to that project or group. gitlab.com needs Premium or Ultimate for these, and the Maintainer or Owner role there.\n- Otherwise a personal access token of a dedicated machine user, a member of only the projects the worker needs.\n\n1. Project or group: Settings > Access tokens > Add new token. Personal: avatar > Edit profile > Access tokens > Add new token.\n2. Name it after the worker. Role (project or group tokens): Reporter to read, Developer to push and open merge requests.\n3. Expiration: at most a year. Note the date: the worker loses access when it passes.\n4. Scopes, the least the work needs:\n   - `read_api` and `read_repository`: read-only.\n   - `api`: to open or comment on issues and merge requests, or run pipelines.\n   - `write_repository`: to push over git.\n5. Create, then copy the token. GitLab shows it once."
+    },
+    {
+      "key": "GITLAB_TOKEN",
+      "label": "Token",
+      "help": "The access token, starts with glpat-.",
+      "pattern": "^glpat-[A-Za-z0-9_.-]+$"
+    }
+  ]
+}

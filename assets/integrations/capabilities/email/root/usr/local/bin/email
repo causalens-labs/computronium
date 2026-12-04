@@ -1,0 +1,77 @@
+#!/bin/sh
+# email SECRET [HIMALAYA_ARGS...]: runs himalaya on the mailbox a Computronium secret describes, its password never on disk or argv.
+set -u
+
+usage() {
+  cat <<'EOF'
+usage: email SECRET [HIMALAYA_ARGS...]
+
+Runs himalaya (email skill) on the IMAP/SMTP account that SECRET, a Computronium secret bundle, describes:
+EMAIL_PASSWORD (secret), EMAIL_ADDRESS, EMAIL_IMAP_HOST, EMAIL_SMTP_HOST (public), and optionally
+EMAIL_USER (login, the address otherwise), EMAIL_NAME, EMAIL_IMAP_PORT (993), EMAIL_SMTP_PORT (465),
+EMAIL_SAVE_SENT (true: copy sent mail to Sent). Ports other than 993 and 465 use STARTTLS.
+Without HIMALAYA_ARGS it runs `account check`. The password reaches himalaya through its env only.
+
+  email email_work account check
+  email email_work --json envelope list -s 20
+  email email_work --json envelope search from:alice date:7d
+  email email_work --json message read 4213
+  email email_work message compose --to bob@example.com -s Hi --body "Hello" --send
+EOF
+}
+
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+  "") usage >&2; exit 2 ;;
+  --in-secret) secret="$2"; shift 2 ;;
+  *) s="$1"; shift; exec compc secrets exec "$s" -- "$0" --in-secret "$s" "$@" ;;
+esac
+
+# From here on the secret's keys are in the env.
+missing=""
+for k in EMAIL_PASSWORD EMAIL_ADDRESS EMAIL_IMAP_HOST EMAIL_SMTP_HOST; do
+  eval "v=\${$k-}"
+  [ -n "$v" ] || missing="$missing $k"
+done
+if [ -n "$missing" ]; then
+  echo "email: $secret has unset keys:$missing; a person sets them with compc secrets set, as the email templates (Gmail, Fastmail, iCloud Mail, Other email) say" >&2
+  exit 1
+fi
+
+# A TOML basic string of $1.
+q() { printf '"%s"' "$(printf %s "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
+
+user="${EMAIL_USER:-$EMAIL_ADDRESS}"
+imap_port="${EMAIL_IMAP_PORT:-993}"
+smtp_port="${EMAIL_SMTP_PORT:-465}"
+case "${EMAIL_SAVE_SENT:-true}" in false | no | 0) save=false ;; *) save=true ;; esac
+
+cfg="$(mktemp)"
+trap 'rm -f "$cfg"' EXIT
+{
+  echo "[accounts.$(q "$secret")]"
+  echo "default = true"
+  echo "email = $(q "$EMAIL_ADDRESS")"
+  [ -z "${EMAIL_NAME:-}" ] || echo "display-name = $(q "$EMAIL_NAME")"
+  echo "message.send.save-copy = $save"
+  # 993 and 465 are implicit TLS; any other port upgrades with STARTTLS, never cleartext.
+  if [ "$imap_port" = 993 ]; then
+    echo "imap.server = $(q "$EMAIL_IMAP_HOST:993")"
+  else
+    echo "imap.server = $(q "imap://$EMAIL_IMAP_HOST:$imap_port")"
+    echo "imap.starttls = true"
+  fi
+  echo "imap.sasl.plain.username = $(q "$user")"
+  echo 'imap.sasl.plain.password.command = "printf %s \"$EMAIL_PASSWORD\""'
+  if [ "$smtp_port" = 465 ]; then
+    echo "smtp.server = $(q "$EMAIL_SMTP_HOST:465")"
+  else
+    echo "smtp.server = $(q "smtp://$EMAIL_SMTP_HOST:$smtp_port")"
+    echo "smtp.starttls = true"
+  fi
+  echo "smtp.sasl.plain.username = $(q "$user")"
+  echo 'smtp.sasl.plain.password.command = "printf %s \"$EMAIL_PASSWORD\""'
+} >"$cfg"
+
+[ $# -gt 0 ] || set -- account check
+himalaya -c "$cfg" "$@"

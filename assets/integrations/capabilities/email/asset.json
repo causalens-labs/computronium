@@ -1,0 +1,1 @@
+{"name": "Email (IMAP/SMTP)", "description": "himalaya (pimalaya/himalaya, pinned static binary, sha256-checked) and its email wrapper, with the email skill: read, search and send mail over IMAP/SMTP through a mailbox secret", "version": "3.0.0"}

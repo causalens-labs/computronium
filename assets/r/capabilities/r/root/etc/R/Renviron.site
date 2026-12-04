@@ -1,0 +1,3 @@
+# Site R env from the r capability: packages and pak's download cache live in worker's home, so root-run pak installs land where worker's R finds them, one library per R minor version.
+R_LIBS_USER=/home/worker/.R/library/%v
+R_USER_CACHE_DIR=/home/worker/.cache/R

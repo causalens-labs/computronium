@@ -1,0 +1,12 @@
+{
+  "dependencies": ["platform:python@latest"],
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "bayesian",
+      "category": "analysis",
+      "description": "Build Bayesian models that show how uncertain the answer is, in Python",
+      "injection": "Use PyMC for this task, Bambi for formula models and ArviZ for diagnostics, from /home/worker/.venv. Check convergence (r_hat, effective sample size, divergences) before reporting results."
+    }
+  ]
+}

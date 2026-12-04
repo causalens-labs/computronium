@@ -1,0 +1,33 @@
+{
+  "name": "Forgejo webhooks",
+  "description": "Forgejo repo or org events (PRs, issues, pushes, CI runs) to worker lanes.",
+  "secrets": [
+    {
+      "kind": "env",
+      "keys": [
+        "SIGNING_SECRET"
+      ],
+      "public_keys": []
+    }
+  ],
+  "inbound_connectors": [
+    {
+      "type": "forgejo",
+      "secret": 0
+    }
+  ],
+  "steps": [
+    {
+      "markdown": "## Signing secret\n\nComputronium checks each delivery's signature with this secret. The sandbox never reads it. Keep the generated value and copy it for the webhook."
+    },
+    {
+      "key": "SIGNING_SECRET",
+      "label": "Signing secret",
+      "help": "Copy it: Forgejo's webhook needs the same value.",
+      "generate": true
+    },
+    {
+      "markdown": "## Add the webhook in Forgejo\n\nAfter creating the integration, on the Forgejo repo or org: Settings > Webhooks > Add webhook > Forgejo.\n\n- **Target URL**: the intake URL shown on the integration's page.\n- **HTTP method** POST, **content type** `application/json`.\n- **Secret**: the signing secret above.\n- **Trigger on** the events the workers want. An org webhook serves every repo of the org.\n\nWorkers then subscribe with a connector in their `worker.yaml`."
+    }
+  ]
+}

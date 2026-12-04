@@ -1,0 +1,496 @@
+// Command harness runs a claude, codex, pi or opencode turn in the foreground and prints its normalized session; see `harness --help`.
+package main
+
+import (
+	"cmp"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/caarlos0/env/v11"
+	"github.com/spf13/cobra"
+
+	"github.com/causalens-labs/computronium/internal/buildinfo"
+	"github.com/causalens-labs/computronium/internal/envconfig"
+	"github.com/causalens-labs/computronium/internal/harness"
+)
+
+var long = `Run one claude, codex, pi or opencode turn in the foreground and print the session as JSON.
+
+harness run starts the harness as a child, parses its output as it arrives, records every item in the session store
+(HARNESS_DIR, harness.sqlite) and prints the final session on exit. Its id is also logged to stderr when the turn
+starts, and --resume ID runs another turn of that session.
+SIGINT, SIGTERM or --timeout cancel the turn: the harness and everything it started get SIGINT, then SIGTERM after 2s,
+then SIGKILL after 2s, and harness exits 1. Turns expire after 30m without stdout/stderr bytes or 4h total, recording
+timed_out and a system_message.
+Results are JSON on stdout; errors are {"error","code"} JSON on stderr, plus "session_id" and "retriable" for a
+failed or timed out turn.
+
+Exit codes:
+  0  success
+  1  usage or unexpected error, or the turn was cancelled
+  3  unknown session (--resume)
+  4  session busy (another run holds it)
+  5  harness failure (binary missing, or the turn failed for a non-retriable reason)
+  6  turn timed out
+  75 turn failed transiently (rate limit, overload, server or transport error): retry later
+
+` + envconfig.Help[config]()
+
+const example = `  harness run --harness claude --model haiku --system-prompt 'Be terse.' 'Say hi' > session.json
+  compc secrets exec --granted -- harness run --models models.json --model default 'Say hi'   # a models.json model by key
+  id=$(jq -r .id session.json)
+  harness run --resume "$id" 'And again'
+  echo 'a long message' | harness run --harness codex --model gpt-5 -`
+
+type config struct {
+	Inactivity time.Duration `env:"HARNESS_INACTIVITY_TIMEOUT" envDefault:"30m" help:"Positive inactivity limit per turn"`
+	Runtime    time.Duration `env:"HARNESS_RUNTIME_TIMEOUT" envDefault:"4h" help:"Positive total runtime limit per turn"`
+	Dir        string        `env:"HARNESS_DIR"        helpDefault:"~/.harness"           help:"Session state directory"`
+	Claude     string        `env:"HARNESS_CLAUDE_BIN" envDefault:"claude"              help:"claude executable"`
+	Codex      string        `env:"HARNESS_CODEX_BIN"  envDefault:"codex"               help:"codex executable"`
+	Pi         string        `env:"HARNESS_PI_BIN"     envDefault:"pi"                  help:"pi executable"`
+	Opencode   string        `env:"HARNESS_OPENCODE_BIN" envDefault:"opencode"        help:"opencode executable"`
+	CodexDir   string        `env:"CODEX_HOME" help:"codex config directory (default ~/.codex); large prompts use file-based profiles"`
+	// Read so a retried first turn resumes the transcript claude saved before it crashed.
+	ClaudeDir       string `env:"CLAUDE_CONFIG_DIR" help:"claude config directory (default ~/.claude); its skills/ gets claude sessions' skill links"`
+	SkillsDir       string `env:"HARNESS_SKILLS_DIR" help:"dir --skills slugs resolve in (default ~/.harness/skills)"`
+	CapabilitiesDir string `env:"HARNESS_CAPABILITIES_DIR" envDefault:"/etc/capabilities" help:"dir of capabilities whose */capability.json skills --capability-skills adds and MCP servers --capability-mcp runs"`
+	// The lane run --upload-to-compc posts to.
+	CompcURL   string `env:"COMPC_URL"   help:"Computronium base URL, for --upload-to-compc"`
+	CompcToken string `env:"COMPC_TOKEN" help:"the lane run's worker token (cwt_...), for --upload-to-compc and its MCP connections"`
+}
+
+// exitError carries an exit code chosen by the command rather than by the error type, and the session whose turn failed.
+type exitError struct {
+	code    int
+	name    string // the error JSON's code, default harness_failure
+	err     error
+	session *harness.Session
+}
+
+func (e exitError) Error() string { return e.err.Error() }
+
+func (e exitError) Unwrap() error { return e.err }
+
+//go:embed CHANGELOG.md
+var changelog []byte
+
+func main() {
+	err := newRoot().Execute()
+	if err == nil {
+		return
+	}
+	code, name := exitCode(err)
+	line := map[string]any{"error": err.Error(), "code": name}
+	if exit, ok := errors.AsType[exitError](err); ok && exit.session != nil {
+		line["session_id"] = exit.session.ID
+		if exit.session.Error != nil {
+			line["retriable"] = exit.session.Error.Retriable
+		}
+	}
+	b, encErr := json.Marshal(line)
+	if encErr != nil {
+		os.Exit(1)
+	}
+	if _, printErr := fmt.Fprintln(os.Stderr, string(b)); printErr != nil {
+		os.Exit(1)
+	}
+	os.Exit(code)
+}
+
+func exitCode(err error) (int, string) {
+	var exit exitError
+	switch {
+	case errors.As(err, &exit):
+		return exit.code, cmp.Or(exit.name, "harness_failure")
+	case errors.Is(err, harness.ErrUnknownSession):
+		return 3, "unknown_session"
+	case errors.Is(err, harness.ErrBusy):
+		return 4, "busy"
+	case errors.Is(err, harness.ErrHarness):
+		return 5, "harness_failure"
+	}
+	return 1, "error"
+}
+
+func newRoot() *cobra.Command {
+	var manager harness.Manager
+	var cfg config
+	root := &cobra.Command{
+		Use: "harness", Short: "Run one claude, codex, pi or opencode turn in the foreground and print its normalized session.", Long: long,
+		Example: example, Version: buildinfo.String("harness", changelog), SilenceErrors: true, SilenceUsage: true,
+	}
+	root.CompletionOptions.DisableDefaultCmd = true
+	root.SetVersionTemplate("{{.Version}}\n")
+	// Parsing in a pre-run keeps -h and --version independent of the environment.
+	root.PersistentPreRunE = func(*cobra.Command, []string) error {
+		var err error
+		if cfg, err = env.ParseAs[config](); err != nil {
+			return fmt.Errorf("parse environment: %w", err)
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("locate home directory: %w", err)
+		}
+		for dir, fallback := range map[*string]string{&cfg.Dir: ".harness", &cfg.ClaudeDir: ".claude", &cfg.CodexDir: ".codex", &cfg.SkillsDir: ".harness/skills"} {
+			if *dir == "" {
+				*dir = filepath.Join(home, fallback)
+			}
+		}
+		self, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("locate harness executable: %w", err)
+		}
+		manager = harness.Manager{
+			Limits:    &harness.Limits{Inactivity: cfg.Inactivity, Runtime: cfg.Runtime},
+			Store:     harness.Store{Dir: cfg.Dir},
+			Bins:      map[string]string{"claude": cfg.Claude, "codex": cfg.Codex, "pi": cfg.Pi, "opencode": cfg.Opencode, "test": self},
+			Self:      self,
+			ClaudeDir: cfg.ClaudeDir, CodexDir: cfg.CodexDir, SkillsDir: cfg.SkillsDir, CapabilitiesDir: cfg.CapabilitiesDir,
+			// Codex scans ~/.agents/skills, not CODEX_HOME; pi and opencode also scan it, so their sessions get exactly their skills there too.
+			SkillLinks: map[string]string{
+				"claude": filepath.Join(cfg.ClaudeDir, "skills"), "codex": filepath.Join(home, ".agents", "skills"),
+				"pi": filepath.Join(home, ".agents", "skills"), "opencode": filepath.Join(home, ".agents", "skills"),
+			},
+			Logger: slog.New(slog.NewJSONHandler(os.Stderr, nil)),
+		}
+		return nil
+	}
+	root.AddCommand(runCommand(&manager, &cfg), updatesHookCommand(&manager), testHarnessCommand())
+	return root
+}
+
+func runCommand(manager *harness.Manager, cfg *config) *cobra.Command {
+	var request harness.Request
+	var updates harness.Updates
+	var check harness.Check
+	var inputFile, traceTo, logTo, models, mcpServers string
+	var cleanup, template, resumeLatest, upload bool
+	var timeout time.Duration
+	cmd := &cobra.Command{
+		Use:   "run [--harness NAME] --model MODEL [--models FILE] [--skills SLUG|PATH,...] [--capability-skills] [--capability-mcp] [--mcp-servers CMD] [--lean] [--effort LEVEL] [--file PATH [--cleanup]] [--template] [--resume ID | --resume-latest [--resume-max-context TOKENS] [--resume-max-age DURATION] [--resume-message TEXT]] [--updates CMD [--updates-interval D] [--updates-max-turns N]] [--check CMD [--check-max-turns N] [--check-failed CMD]] [MESSAGE|-]",
+		Args:  cobra.MaximumNArgs(1),
+		Short: "Run one turn in the foreground and print the session (with its id) when it ends",
+		Long: `Run a turn with a positional message (or - for stdin), or --file PATH, and print the session as JSON when it ends.
+The file is a JSON object with optional string fields message and system_prompt.
+Unknown, repeated, null or non-string fields are rejected. A field cannot also be
+supplied on the CLI, even if empty. Other CLI and environment settings still apply.
+--cleanup requires --file; it removes input only after error-free execution,
+regardless of task completion. Failed or cancelled executions retain input.
+Deletion failures are reported separately on stderr and do not change the result.
+--resume ID runs another turn of that session, in the same harness conversation; the session's own harness, model,
+system prompt, working directory, skills, MCP servers and --lean apply, so those flags are rejected with it. --effort sets the
+effort of this and later turns, else the session's applies. Only one run holds a session at a time (exit 4).
+--models FILE makes --model KEY a key of FILE, a JSON object of models ({KEY: {"model_provider": {"type", "extra"}, "id",
+"params"}}, a Computronium worker's models.json), run on --harness or, when left out, the provider's native one (anthropic claude,
+openai codex, google and openai-compatible pi). The harness gets the model id (provider/id for pi and opencode), its effort
+param as --effort (--effort is then refused) and, for an openai-compatible provider on pi or opencode, a provider "custom"
+registered per session, its key read from the env key the provider's api_key_env names. No key is checked: the env configures
+the harness's auth (compc secrets exec --granted adds a worker's), and a missing key fails the turn with the harness's auth
+error. For codex, OPENAI_BASE_URL becomes its openai_base_url config. The session keeps the env and provider (model_config, its
+dir's model.json), so its later turns run as it started, except the effort: a resumed run takes the run's. Without --models,
+--model is passed to the harness as is.
+--resume-latest resumes the newest session in the store (by creation) matching the harness, model (after --models) and
+model_config given, when the policy allows, else starts a new session from this run's own --harness/--model/--system-prompt/--skills/--lean/--effort/--cwd. A
+session qualifies when it has a harness conversation to continue, matches --harness and --model when
+given, its saved claude transcript still exists and, with --capability-mcp, it runs the MCP servers a new one would. --resume-max-context TOKENS refuses a session whose latest turn's
+context_tokens is above it (unset or 0: no limit; unrecorded never blocks), and --resume-max-age DURATION one whose latest
+turn ended longer ago (unset: no limit). context_tokens is the context window use after the turn, reported by claude, pi and
+opencode and estimated for codex. A resumed run ignores the new-session flags but --effort (or the --models effort param),
+which it runs at when set, runs the session as it was otherwise and takes --resume-message as its
+message, else MESSAGE; a new session takes MESSAGE only, so --resume-message alone suffices when resuming is certain. --template
+expands only the message used. One JSON log line on stderr says "resuming session" or "starting new session" and why (none found, no conversation,
+transcript missing, mcp servers changed, too large, too old). It excludes --resume; never passing it is the "never" policy. A
+resume needs HARNESS_DIR and the harness's own dirs (~/.claude, ~/.codex, ~/.pi; opencode's database is in the session dir) together.
+--skills takes skill slugs in HARNESS_SKILLS_DIR, or a path to a skill dir (with a slash); a new session then replaces
+every symlink in the harness's own skills dir (CLAUDE_CONFIG_DIR/skills, ~/.agents/skills for codex, pi and opencode) with links to
+its skills, leaving real skill dirs alone; a resume links them again. Each turn sees the skills as they are on disk.
+--capability-skills (new sessions) adds after them each skills[].path of every HARNESS_CAPABILITIES_DIR/*/capability.json,
+in dir name order. An unreadable manifest, a path that is not an absolute skill dir, or a slug another skill has warns on
+stderr and is skipped; a missing dir adds nothing.
+--capability-mcp (new sessions) runs every mcp_servers[] server of every HARNESS_CAPABILITIES_DIR/*/capability.json,
+each turn of the session (kept in its dir's mcp-servers.json). Each gets its env plus, by name and never by value, each
+key of its capability's secrets set in the run's env (compc secrets exec --granted sets a worker's): claude by an
+--mcp-config file, codex by --config mcp_servers.NAME (env_vars), pi by an extension in the session dir registering them
+with direct exposure, opencode by its session config (codemode off). Only codex limits a server to those keys: claude,
+pi and opencode servers inherit the run's whole env, so they see every granted secret. A remote server (url, headers)
+gets each header naming a secrets key (${KEY} or Authorization's Bearer ${KEY}) set in the run's env by name too: ${KEY}
+for claude and pi, {env:KEY} for opencode, env_http_headers or bearer_token_env_var for codex. Names keep letters,
+digits, _ and -, other characters become _. A server without a command or valid url and headers, or named like an
+earlier one, warns on stderr and is skipped. --lean keeps them: pi's built-in MCP support and its mcp__NAME__* tools are
+added back, and opencode's lean agent allows NAME_* tools.
+--mcp-servers CMD (new sessions) runs CMD once like --updates' and adds the servers its stdout gives as a JSON array of
+{name, command, env, url, headers, secrets} after them, whether or not --capability-mcp is set; a failing CMD, bad JSON or
+an invalid or duplicate server fails the run. Computronium's lane runs use 'compc self mcp-servers' for their granted connections.
+--lean (new sessions) is for turns that are not coding work, like a chat reply: --system-prompt replaces the harness's
+own coding-agent prompt instead of being appended to it, the tools are a shell and file reading (plus what skills
+need), and nothing ambient loads: no context files (AGENTS.md, CLAUDE.md), project settings, bundled skills, web
+search or claude's other MCP servers. The session's --skills and --capability-mcp servers still apply. It cuts a simple turn from 15-20k input tokens to 1-7k on claude
+and codex. Every run, lean or not, turns off the harness's telemetry and update and version checks.
+
+--template replaces each {{sh: CMD}} in the message and system prompt (CMD is everything up to the next }}) with
+CMD's stdout, trailing newlines trimmed and cut at 128 KiB with a note; {{{{ is a literal {{ and any other {{ is an
+error. Each CMD runs once, in order, before the turn, with /bin/sh -c in --cwd (default current) and the run's env, and
+its output is not expanded again. A CMD that exits non-zero or runs past 60s expands to a note telling the model it
+failed and to tell the user, so the turn still runs.
+  harness run --harness pi --model M --template "The diff:
+
+  {{sh: git diff HEAD~1}}
+
+  Review it."
+--trace-to PATH writes the final session JSON to a file, and --log-to PATH the harness's raw stdout and stderr as they
+arrive; a write failure warns on stderr and keeps the exit code. --timeout cancels the run, with any --updates turns, after that long
+(default: only the runtime limit applies).
+--upload-to-compc posts the turn into the lane run of COMPC_TOKEN (compc lanes emit) as it runs: each assistant message as a
+text element, its plaintext reasoning (pi, opencode) as a thinking element and each tool call, once finished, as a tool_call element with name, input, output and is_error. Uploads are best
+effort and never fail the turn: a failed post is retried in order (1s doubling to 30s, an Idempotency-Key per element so Computronium
+writes it once; a 4xx but 408 and 429 drops it), and after the turn the rest gets 15s, even when cancelled; what is left is an upload_incomplete warning on stderr, keeping the exit
+code. The run's exit 0 checkpoints the elements.
+--updates CMD hands new lane events to the model while the run works, for any harness, new session or resumed. CMD (e.g.
+compc lanes updates) runs with /bin/sh -c in the session's cwd and the run's env, for at most 30s; a failure or timeout is
+logged to stderr and counts as no output. At a tool boundary it runs at most once per --updates-interval (default 2s, a
+flocked updates.ID file in HARNESS_DIR), and its output reaches the model: pi and opencode as a steered user message (an extension or
+plugin in the session dir), claude and codex as PostToolUse hook context. The hooks run harness updates-hook. After each
+turn that succeeds CMD always runs, and its output is the message of another turn of the session, at most
+--updates-max-turns (default 5) more. Every update delivered is recorded in the session as a user item.
+--check CMD makes done a command: after a turn succeeds and no updates are pending (they go first), CMD runs with
+/bin/sh -c in the session's cwd and the run's env, for at most 5m (a timeout fails the check). Exit 0 ends the run.
+Otherwise its stdout and stderr (trimmed, the last 8 KiB, or a note of its exit status when empty) are the message of
+another turn, after which updates drain and CMD runs again, for at most --check-max-turns (default 3) such turns. When it
+still fails after them, a stderr line says so and --check-failed CMD runs once (at most 30s) with the last output on stdin and
+HARNESS_SESSION_ID and HARNESS_CHECK_TURNS set; its failure is only logged, and the run still exits 0. A check exiting 2
+cannot work (e.g. misconfigured): its output is the message of one more turn, then the run ends with no further check
+and no --check-failed. The printed session has check: {passed, broken, turns (extra turns it caused), output (the last
+failing output)}. No check follows a
+failed, cancelled or timed out turn.
+  harness run --harness claude --model sonnet --check 'go test ./... 2>&1 | tail -50' \
+    --check-failed 'cat > check-failed.txt' 'Fix the failing tests'`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if cleanup && inputFile == "" {
+				return errors.New("--cleanup requires --file")
+			}
+			var up *uploader
+			if upload {
+				var err error
+				if up, err = newUploader(*cfg); err != nil {
+					return err
+				}
+			}
+			if updates.Cmd != "" {
+				request.Updates = &updates
+			} else if cmd.Flags().Changed("updates-interval") || cmd.Flags().Changed("updates-max-turns") {
+				return errors.New("--updates-interval and --updates-max-turns require --updates")
+			}
+			if check.Cmd != "" {
+				request.Check = &check
+			} else if cmd.Flags().Changed("check-max-turns") || cmd.Flags().Changed("check-failed") {
+				return errors.New("--check-max-turns and --check-failed require --check")
+			}
+			if !resumeLatest && (cmd.Flags().Changed("resume-max-context") || cmd.Flags().Changed("resume-max-age") || cmd.Flags().Changed("resume-message")) {
+				return errors.New("--resume-max-context, --resume-max-age and --resume-message require --resume-latest")
+			}
+			request.ResumeLatest = resumeLatest
+			// A run that may resume can take its message from --resume-message alone; a new session then fails without one.
+			optional := resumeLatest && request.ResumeMessage != ""
+			if err := startInput(cmd, args, inputFile, optional, &request); err != nil {
+				return err
+			}
+			if request.Resume != "" {
+				for _, name := range []string{"harness", "model", "models", "system-prompt", "cwd", "skills", "capability-skills", "capability-mcp", "mcp-servers", "lean"} {
+					if cmd.Flags().Changed(name) {
+						return fmt.Errorf("--%s cannot be combined with --resume: the session keeps its own", name)
+					}
+				}
+				if request.SystemPrompt != "" {
+					return errors.New("system_prompt in --file cannot be combined with --resume: the session keeps its own")
+				}
+			} else if request.Cwd == "" {
+				var err error
+				if request.Cwd, err = os.Getwd(); err != nil {
+					return fmt.Errorf("get working directory: %w", err)
+				}
+			}
+			if err := harness.BecomeSubreaper(); err != nil {
+				return err
+			}
+			ctx, stop := interruptible(cmd.Context())
+			defer stop()
+			if timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeoutCause(ctx, timeout, fmt.Errorf("--timeout %s elapsed", timeout))
+				defer cancel()
+			}
+			var err error
+			if models != "" {
+				if request, err = harness.UseModels(request, models); err != nil {
+					return err
+				}
+			}
+			if mcpServers != "" && request.Resume == "" {
+				if request.MCPServers, err = harness.CommandMCPServers(ctx, mcpServers, request.Cwd); err != nil {
+					return err
+				}
+			}
+			if request, err = manager.ResolveResume(request); err != nil {
+				return err
+			}
+			if template {
+				if err = expandRequest(ctx, &request); err != nil {
+					return err
+				}
+			}
+			var hooks harness.Hooks
+			if logTo != "" {
+				f, openErr := os.OpenFile(logTo, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) // #nosec G304 -- the caller's own output file.
+				if openErr != nil {
+					warnLine(cmd.ErrOrStderr(), "trace_failed", fmt.Errorf("open --log-to: %w", openErr))
+				} else {
+					defer f.Close() //nolint:errcheck // best-effort raw log.
+					hooks.Raw = f
+				}
+			}
+			if up != nil {
+				up.start(ctx)
+				hooks.Events, hooks.HarnessSessionID = up.event, up.sessionID
+			}
+			session, err := manager.Run(ctx, request, hooks)
+			cause := context.Cause(ctx)
+			if upErr := up.wait(); upErr != nil {
+				warnLine(cmd.ErrOrStderr(), "upload_incomplete", upErr)
+			}
+			if session.ID == "" {
+				return err
+			}
+			if traceTo != "" {
+				if writeErr := writeFile(traceTo, func(w io.Writer) error { return printSession(w, "")(session, nil) }); writeErr != nil {
+					warnLine(cmd.ErrOrStderr(), "trace_failed", fmt.Errorf("write --trace-to: %w", writeErr))
+				}
+			}
+			if err != nil {
+				warnLine(cmd.ErrOrStderr(), "record_failed", err)
+			}
+			if printErr := printSession(cmd.OutOrStdout(), "  ")(session, nil); printErr != nil {
+				return printErr
+			}
+			outcomeErr := turnOutcome(session, cause)
+			if cleanup && outcomeErr == nil {
+				cleanupInput(cmd.ErrOrStderr(), inputFile)
+			}
+			return outcomeErr
+		},
+	}
+	cmd.Flags().StringVar(&inputFile, "file", "", "JSON file containing message and/or system_prompt")
+	cmd.Flags().BoolVar(&cleanup, "cleanup", false, "remove --file after successful execution")
+	cmd.Flags().BoolVar(&template, "template", false, "expand {{sh: CMD}} in the message and system prompt to CMD's output")
+	cmd.Flags().StringVar(&traceTo, "trace-to", "", "write the final session JSON to this file")
+	cmd.Flags().StringVar(&logTo, "log-to", "", "write the harness's raw stdout and stderr to this file as they arrive")
+	cmd.Flags().BoolVar(&upload, "upload-to-compc", false, "post assistant messages, thinking and finished tool calls to the lane run of COMPC_URL and COMPC_TOKEN as they arrive")
+	cmd.Flags().StringVar(&request.Resume, "resume", "", "ID of the session to run another turn of")
+	cmd.Flags().BoolVar(&resumeLatest, "resume-latest", false, "resume the latest session if the --resume-* limits allow, else start a new one from this run's flags")
+	cmd.MarkFlagsMutuallyExclusive("resume", "resume-latest")
+	cmd.Flags().Int64Var(&request.ResumeMaxContext, "resume-max-context", 0, "with --resume-latest, start a new session when the latest one's context_tokens exceed this (0: no limit)")
+	cmd.Flags().DurationVar(&request.ResumeMaxAge, "resume-max-age", 0, "with --resume-latest, start a new session when the latest one's last turn ended longer ago than this (0: no limit)")
+	cmd.Flags().StringVar(&request.ResumeMessage, "resume-message", "", "with --resume-latest, the message when resuming (MESSAGE is then only for a new session)")
+	cmd.Flags().StringVar(&updates.Cmd, "updates", "", "shell command whose output (new lane events) reaches the model at tool boundaries and after each turn")
+	cmd.Flags().DurationVar(&updates.Interval, "updates-interval", 2*time.Second, "with --updates, the least time between tool-boundary checks")
+	cmd.Flags().IntVar(&updates.MaxTurns, "updates-max-turns", 5, "with --updates, the most extra turns a run takes for updates found after a turn")
+	cmd.Flags().StringVar(&check.Cmd, "check", "", "shell command that must exit 0 for the run to end; its output is the message of another turn otherwise")
+	cmd.Flags().IntVar(&check.MaxTurns, "check-max-turns", 3, "with --check, the most extra turns a run takes for a failing check")
+	cmd.Flags().StringVar(&check.Failed, "check-failed", "", "with --check, shell command run once when the check still fails after --check-max-turns, the last output on stdin")
+	cmd.Flags().DurationVar(&timeout, "timeout", 0, "cancel the run, with any --updates turns, after this long (default: the runtime limit applies)")
+	cmd.Flags().StringVar(&request.Harness, "harness", "", "claude, codex, pi, opencode or test (required for a new session, unless --models gives the provider's native one)")
+	cmd.Flags().StringVar(&request.Model, "model", "", "a key of --models, else a model passed to the harness as is (required for a new session)")
+	cmd.Flags().StringVar(&models, "models", "", "JSON file of models by key (a worker's models.json) that --model picks from (new sessions)")
+	cmd.Flags().StringVar(&request.SystemPrompt, "system-prompt", "", "instructions appended to the harness system prompt (with --lean, replacing it)")
+	cmd.Flags().StringVar(&request.Cwd, "cwd", "", "working directory of the harness (default current)")
+	cmd.Flags().StringSliceVar(&request.Skills, "skills", nil, "comma-separated skill slugs in HARNESS_SKILLS_DIR or paths to skill dirs (repeatable)")
+	cmd.Flags().BoolVar(&request.CapabilitySkills, "capability-skills", false, "also add the skills of the capabilities in HARNESS_CAPABILITIES_DIR (new sessions)")
+	cmd.Flags().BoolVar(&request.CapabilityMCP, "capability-mcp", false, "run the MCP servers of the capabilities in HARNESS_CAPABILITIES_DIR, with their secrets set in the env (new sessions)")
+	cmd.Flags().StringVar(&mcpServers, "mcp-servers", "", "shell command printing a JSON array of further MCP servers to run (new sessions)")
+	cmd.Flags().BoolVar(&request.Lean, "lean", false, "replace the harness's coding-agent prompt, tools and ambient context with --system-prompt, a shell and file reading")
+	cmd.Flags().StringVar(&request.Effort, "effort", "", "reasoning effort passed verbatim: claude --effort, codex model_reasoning_effort, pi --thinking, opencode --model M#EFFORT (default the harness's, on a resume the session's; with --models, the model's effort param)")
+	return cmd
+}
+
+func updatesHookCommand(manager *harness.Manager) *cobra.Command {
+	var id, kind, event string
+	cmd := &cobra.Command{
+		Use: "updates-hook --session ID --kind pi|opencode|claude|codex --event tool|stop", Args: cobra.NoArgs,
+		Short: "Check a running session's --updates and print what its harness hands the model (run by harness hooks)",
+		Long: `Run the --updates CMD of the session's current run and print its output for the harness kind: pi and opencode the text,
+claude and codex {"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":OUT}}, or nothing. A tool event
+runs CMD only when --updates-interval has passed since the last check; a stop event always does.`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			out, err := manager.UpdatesHook(cmd.Context(), id, kind, event)
+			if err != nil || out == "" {
+				return err
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), out)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&id, "session", "", "harness session ID")
+	cmd.Flags().StringVar(&kind, "kind", "", "pi, opencode, claude or codex: the output format")
+	cmd.Flags().StringVar(&event, "event", "tool", "tool (throttled) or stop")
+	return cmd
+}
+
+// interruptible is ctx ended by SIGINT or SIGTERM, which stay caught until stop.
+func interruptible(ctx context.Context) (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+}
+
+// turnOutcome exits 6 for a timed out turn, 75 for a transiently failed one, 5 for another failed one and 1 for one cancelled by cause.
+func turnOutcome(session harness.Session, cause error) error {
+	switch session.Status {
+	case harness.StatusRunning, harness.StatusSucceeded:
+	case harness.StatusCancelled:
+		return exitError{code: 1, name: "", err: fmt.Errorf("session %s turn cancelled: %w", session.ID, cause), session: &session}
+	case harness.StatusTimedOut:
+		return exitError{code: 6, name: "timeout", err: errors.New(session.Error.Message), session: &session}
+	case harness.StatusFailed:
+		code := 5
+		if session.Error.Retriable {
+			code = 75
+		}
+		return exitError{code: code, name: "", err: fmt.Errorf("session %s failed: %s", session.ID, session.Error.Message), session: &session}
+	}
+	return nil
+}
+
+func readMessage(stdin io.Reader, arg string) (string, error) {
+	if arg != "-" {
+		return arg, nil
+	}
+	b, err := io.ReadAll(stdin)
+	if err != nil {
+		return "", fmt.Errorf("read message from stdin: %w", err)
+	}
+	return string(b), nil
+}
+
+// printSession writes the session as JSON, on one line when indent is empty, unless the call that produced it failed.
+func printSession(out io.Writer, indent string) func(harness.Session, error) error {
+	return func(session harness.Session, err error) error {
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", indent)
+		enc.SetEscapeHTML(false)
+		if err = enc.Encode(session); err != nil {
+			return fmt.Errorf("write session: %w", err)
+		}
+		return nil
+	}
+}

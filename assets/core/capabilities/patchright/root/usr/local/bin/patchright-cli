@@ -1,0 +1,468 @@
+#!/home/worker/.venv/bin/python
+"""patchright-cli: drives headed Google Chrome through Patchright; a daemon owns Chrome and its CDP connection between commands."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import ctypes
+import fcntl
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from patchright.sync_api import Browser as CDPBrowser
+    from patchright.sync_api import BrowserContext, Download, Locator, Page
+
+UID = os.getuid()
+SOCKET = Path(f"/tmp/patchright-cli-{UID}.sock")
+LOG = Path(f"/tmp/patchright-cli-{UID}.log")
+START_LOCK = Path(f"/tmp/patchright-cli-{UID}.lock")
+CDP_URL = "http://127.0.0.1:9222"
+PROFILE = str(Path.home() / ".chrome-profile")
+DOWNLOADS = Path.home() / "Downloads"
+IDLE_SECONDS = int(os.environ.get("PATCHRIGHT_CLI_IDLE_SECONDS", "1800"))
+DAEMON_ARG = "__daemon__"
+
+HELP = """\
+Drives headed Google Chrome on $DISPLAY (the display service's :99) through Patchright, without automation leaks.
+Any command starts Chrome when it is not running: a daemon launches it with CDP on 127.0.0.1:9222 and the profile
+~/.chrome-profile, and keeps it between commands. The profile's cookies, session ones too, outlive the VM through Computronium's
+`browser` cache; its saved passwords, caches, localStorage and IndexedDB do not. `stop` closes Chrome; so does Chrome quitting or
+$PATCHRIGHT_CLI_IDLE_SECONDS (1800) idle. Commands act on the active tab; tabs a click opens become active.
+Files a page downloads, PDFs too, are saved to ~/Downloads; the command that started one prints `downloaded PATH`.
+
+  patchright-cli open https://example.com
+  patchright-cli snapshot                    # accessibility tree with refs: - link "More information" [ref=e6]
+  patchright-cli snapshot -d 3               # a big page's outline, to find the part you want
+  patchright-cli snapshot e6 -d 3            # only e6's subtree, 3 levels deep
+  patchright-cli click e6                    # refs come from the latest snapshot; take a new one after the page changes
+  patchright-cli fill e3 'hello'             # replace an input's value
+  patchright-cli type 'hello' && patchright-cli press Enter
+  patchright-cli screenshot                  # prints the PNG path
+  patchright-cli restart --profile /tmp/p    # Chrome again, here with a fresh profile
+"""
+
+
+def page_line(page: Page) -> str:
+    return f"{page.title()} | {page.url}"
+
+
+class Browser:
+    """The daemon's Chrome: one persistent context, the active page, and the commands acting on it."""
+
+    def __init__(self, ctx: BrowserContext, profile: str) -> None:
+        self.ctx = ctx
+        self.profile = profile
+        self.downloads: list[Download] = []
+        # One fresh tab per start: the policy's RestoreOnStartup reopens old tabs only to keep session cookies.
+        stale = ctx.pages
+        self.page = ctx.new_page()
+        self.page.on("download", self._on_download)
+        for page in stale:
+            page.close()
+        ctx.on("page", self._on_page)
+
+    def _on_page(self, page: Page) -> None:
+        self.page = page
+        page.on("download", self._on_download)
+
+    def _on_download(self, download: Download) -> None:
+        self.downloads.append(download)
+
+    def _active(self) -> Page:
+        if self.page.is_closed():
+            self.page = self.ctx.pages[-1] if self.ctx.pages else self.ctx.new_page()
+        return self.page
+
+    def _ref(self, ref: str) -> Locator:
+        loc = self._active().locator("aria-ref=" + ref.removeprefix("@").removeprefix("ref="))
+        if loc.count() == 0:
+            raise ValueError(f"no element {ref}: refs change with the page, run `patchright-cli snapshot` again")
+        return loc
+
+    def _settled(self) -> str:
+        from patchright.sync_api import TimeoutError as LoadTimeout
+
+        # Lets a popup or navigation the action started register before reporting where the browser is.
+        self._active().wait_for_timeout(500)
+        try:
+            # Heavy pages may never fire "load", nor ones the back/forward cache restores; a parsed DOM is enough.
+            self._active().wait_for_function("document.readyState !== 'loading'", timeout=15_000)
+        except LoadTimeout:
+            return page_line(self._active()) + " (still loading)"
+        return page_line(self._active())
+
+    def _navigate(self, go: Callable[[], object]) -> str:
+        """Runs a navigation that returns once it commits, then reports as _settled does."""
+        from patchright.sync_api import Error
+
+        try:
+            go()
+        except Error as e:
+            # A URL served as a file navigates nowhere; the download event has it.
+            if "Download is starting" not in e.message:
+                raise
+        return self._settled()
+
+    def _save_downloads(self) -> list[str]:
+        """Moves finished downloads out of Playwright's artifacts dir, deleted on disconnect, into ~/Downloads."""
+        from patchright.sync_api import Error
+
+        lines = []
+        while self.downloads:
+            d = self.downloads.pop(0)
+            DOWNLOADS.mkdir(exist_ok=True)
+            name = Path(d.suggested_filename).name or "download"
+            path, n = DOWNLOADS / name, 1
+            while path.exists():
+                path, n = DOWNLOADS / f"{Path(name).stem}-{n}{Path(name).suffix}", n + 1
+            try:
+                d.save_as(path)
+                lines.append(f"downloaded {path}")
+            except Error as e:
+                lines.append(f"download of {d.url} failed: {e.message}")
+            d.delete()
+        return lines
+
+    def run(self, cmd: str, args: list[str]) -> str:
+        saved: list[str] = []
+        if cmd == "downloads":
+            self._active().wait_for_timeout(1000)
+            saved = self._save_downloads()
+        return "\n".join([*saved, self._run(cmd, args), *self._save_downloads()])
+
+    def _run(self, cmd: str, args: list[str]) -> str:
+        match cmd, args:
+            case "open", [url]:
+                if "://" not in url and not url.startswith(("about:", "data:")):
+                    url = "https://" + url
+                return self._navigate(lambda: self._active().goto(url, wait_until="commit"))
+            case "snapshot", [ref, depth]:
+                d = int(depth) if depth else None
+                if not ref:
+                    return f"# {page_line(self._active())}\n" + self._active().aria_snapshot(mode="ai", depth=d)
+                out = self._ref(ref).aria_snapshot(mode="ai", depth=d)
+                # A subtree snapshot replaces the refs a click resolves; the page's keeps every ref usable.
+                self._active().aria_snapshot(mode="ai")
+                return f"# {page_line(self._active())}\n{out}"
+            case "click", [ref]:
+                self._ref(ref).click()
+                return self._settled()
+            case "fill", [ref, text]:
+                self._ref(ref).fill(text)
+                return "ok"
+            case "select", [ref, *values]:
+                return "selected " + ", ".join(self._ref(ref).select_option(values))
+            case "hover", [ref]:
+                self._ref(ref).hover()
+                return "ok"
+            case "type", [text]:
+                self._active().keyboard.type(text, delay=40)
+                return "ok"
+            case "press", [key]:
+                self._active().keyboard.press(key)
+                return self._settled()
+            case "scroll", [direction]:
+                height = self._active().evaluate("innerHeight")
+                self._active().mouse.wheel(0, (-0.8 if direction == "up" else 0.8) * height)
+                return "ok"
+            case "screenshot", [path, full]:
+                self._active().screenshot(path=path, full_page=full == "full")
+                return path
+            case "back", []:
+                return self._navigate(lambda: self._active().go_back(wait_until="commit"))
+            case "forward", []:
+                return self._navigate(lambda: self._active().go_forward(wait_until="commit"))
+            case "reload", []:
+                return self._navigate(lambda: self._active().reload(wait_until="commit"))
+            case "downloads", []:
+                files = sorted(DOWNLOADS.glob("*"), key=lambda f: f.stat().st_mtime) if DOWNLOADS.exists() else []
+                return "\n".join(f"{f} {f.stat().st_size} bytes" for f in files) or "no downloads"
+            case "eval", [js]:
+                return json.dumps(self._active().evaluate(js), indent=1)
+            case "tabs", []:
+                active = self._active()
+                return "\n".join(
+                    f"{'*' if p == active else ' '} {i} {page_line(p)}" for i, p in enumerate(self.ctx.pages)
+                )
+            case "tab", [index]:
+                self.page = self.ctx.pages[int(index)]
+                self.page.bring_to_front()
+                return page_line(self.page)
+            case "newtab", [*url]:
+                self.page = self.ctx.new_page()
+                return self.run("open", url) if url else "ok"
+            case "closetab", []:
+                self._active().close()
+                return page_line(self._active())
+            case "start", [*profile]:
+                if profile and profile[0] != self.profile:
+                    raise ValueError(f"running with profile {self.profile}: use restart --profile {profile[0]}")
+                return f"chrome running, profile {self.profile}, CDP {CDP_URL}"
+        raise ValueError(f"bad command: {cmd} {args}")
+
+
+def cdp_answers() -> bool:
+    try:
+        urllib.request.urlopen(CDP_URL + "/json/version", timeout=1).close()
+    except OSError:
+        return False
+    return True
+
+
+def launch_chrome(profile: str) -> subprocess.Popen[bytes]:
+    """Starts plain Chrome, without Playwright's automation flags, and waits until its CDP endpoint answers."""
+    os.environ.setdefault("DISPLAY", ":99")
+    if cdp_answers():
+        raise RuntimeError(f"another Chrome already serves {CDP_URL}; only one may run")
+    # Chrome ignores the debugging port on its default profile dir, so the profile is always given.
+    chrome = subprocess.Popen(
+        [
+            "google-chrome",
+            f"--user-data-dir={profile}",
+            "--remote-debugging-port=9222",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--password-store=basic",
+            "--hide-crash-restore-bubble",
+            # Chrome blocklists Mesa's llvmpipe, leaving no WebGL at all, a stronger bot signal than a software renderer.
+            "--ignore-gpu-blocklist",
+            "--start-maximized",
+            "about:blank",
+        ],
+        stdin=subprocess.DEVNULL,
+        # The kernel terminates Chrome when the daemon dies, even by SIGKILL, so no orphan keeps the port.
+        preexec_fn=lambda: ctypes.CDLL(None).prctl(1, signal.SIGTERM),  # 1 is PR_SET_PDEATHSIG.
+    )
+    for _ in range(60):
+        if cdp_answers():
+            return chrome
+        if chrome.poll() is not None:
+            break
+        time.sleep(0.25)
+    chrome.kill()
+    raise RuntimeError(f"Chrome did not start on DISPLAY={os.environ['DISPLAY']}; see `sandbox-agent services status`")
+
+
+def serve(profile: str) -> None:
+    """Runs the daemon: starts Chrome, then answers one JSON request per connection until stop, idle or Chrome quits."""
+    chrome = launch_chrome(profile)
+    # SIGTERM exits through the finally, which closes Chrome like any other exit.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        attach_and_answer(chrome, profile)
+    finally:
+        close_chrome(chrome)
+
+
+def attach_and_answer(chrome: subprocess.Popen[bytes], profile: str) -> None:
+    # Imported here so client calls skip loading Patchright.
+    from patchright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        cdp = p.chromium.connect_over_cdp(CDP_URL)
+        ctx = cdp.contexts[0]
+        ctx.set_default_timeout(10_000)
+        ctx.set_default_navigation_timeout(30_000)
+        browser = Browser(ctx, profile)
+        gone: list[bool] = []
+        cdp.on("disconnected", lambda _: gone.append(True))
+        SOCKET.unlink(missing_ok=True)
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(SOCKET))
+        server.listen()
+        server.settimeout(IDLE_SECONDS)
+        try:
+            while True:
+                try:
+                    conn, _ = server.accept()
+                except TimeoutError:
+                    break
+                # A caller that hung up or sent garbage loses only its own request.
+                try:
+                    with conn, conn.makefile("rw") as f:
+                        req = json.loads(f.readline())
+                        if req["cmd"] == "stop":
+                            # Closed before answering, so a start right after finds the socket, port and profile free.
+                            server.close()
+                            SOCKET.unlink(missing_ok=True)
+                            quit_chrome(cdp, chrome)
+                            close_chrome(chrome)
+                            f.write(json.dumps({"ok": True, "out": "stopped"}))
+                            break
+                        resp = {"ok": False, "out": "Chrome has quit"}
+                        if chrome.poll() is None:
+                            try:
+                                resp = {"ok": True, "out": browser.run(req["cmd"], req["args"])}
+                            except Exception as e:  # noqa: BLE001 -- any failure goes back to the caller; the daemon keeps going.
+                                resp = {"ok": False, "out": f"{type(e).__name__}: {e}"}
+                        if gone or chrome.poll() is not None:
+                            # Closed before answering, so the caller's retry starts a new daemon and Chrome.
+                            server.close()
+                            SOCKET.unlink(missing_ok=True)
+                            resp["retry"] = True
+                        f.write(json.dumps(resp))
+                except (OSError, ValueError, KeyError):
+                    pass
+                if gone or chrome.poll() is not None:
+                    break
+        finally:
+            server.close()
+            SOCKET.unlink(missing_ok=True)
+            quit_chrome(cdp, chrome)
+
+
+def quit_chrome(cdp: CDPBrowser, chrome: subprocess.Popen[bytes]) -> None:
+    """Quits Chrome over CDP, which writes its cookies to disk first; SIGTERM loses those set in the last ~30s."""
+    if chrome.poll() is None:
+        with contextlib.suppress(Exception):
+            cdp.new_browser_cdp_session().send("Browser.close")
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            chrome.wait(10)
+    cdp.close()
+
+
+def close_chrome(chrome: subprocess.Popen[bytes]) -> None:
+    chrome.terminate()
+    try:
+        chrome.wait(10)
+    except subprocess.TimeoutExpired:
+        chrome.kill()
+
+
+def connect() -> socket.socket | None:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(str(SOCKET))
+    except (FileNotFoundError, ConnectionRefusedError):
+        s.close()
+        return None
+    return s
+
+
+def start_daemon(profile: str) -> socket.socket:
+    # Its own session, so it and Chrome outlive the harness's tool call; they go with `stop`, idling, or the VM.
+    with LOG.open("ab") as log:
+        proc = subprocess.Popen(
+            [sys.executable, __file__, DAEMON_ARG, profile],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+        )
+    for _ in range(120):
+        if s := connect():
+            return s
+        if proc.poll() is not None:
+            break
+        time.sleep(0.25)
+    tail = "\n".join(LOG.read_text(errors="replace").splitlines()[-20:])
+    sys.exit(f"patchright-cli: Chrome did not start, {LOG}:\n{tail}")
+
+
+def request(cmd: str, args: list[str]) -> None:
+    s = None
+    if cmd == "restart":
+        # Under the start lock, so no other command starts Chrome between the stop and the start.
+        with START_LOCK.open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            request("stop", [])
+            s = start_daemon(args[0])
+        cmd = "start"
+    # A second try when Chrome or the daemon went away, so a command always gets a running Chrome.
+    for attempt in range(2):
+        s = s or connect()
+        if s is None:
+            if cmd == "stop":
+                print("not running")
+                return
+            # Serializes starts, so commands racing to start Chrome start one.
+            with START_LOCK.open("w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                s = connect() or start_daemon(args[0] if cmd == "start" and args else PROFILE)
+        with s, s.makefile("rw") as f:
+            f.write(json.dumps({"cmd": cmd, "args": args}) + "\n")
+            f.flush()
+            exited = {"ok": False, "retry": True, "out": f"the daemon exited, see {LOG}"}
+            resp = json.loads(f.read() or "null") or exited
+        s = None
+        if not resp.get("retry") or attempt:
+            break
+    print(resp["out"], file=sys.stdout if resp["ok"] else sys.stderr)
+    if not resp["ok"]:
+        sys.exit(1)
+
+
+def parse() -> tuple[str, list[str]]:
+    ap = argparse.ArgumentParser(prog="patchright-cli", description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
+    sub.add_parser("open", help="go to URL in the active tab").add_argument("url")
+    snap = sub.add_parser("snapshot", help="print the page, or only element REF, as an accessibility tree with refs")
+    snap.add_argument("ref", nargs="?", default="")
+    snap.add_argument("-d", "--depth", default="", help="limit the tree's depth")
+    sub.add_parser("click", help="click the element REF").add_argument("ref")
+    fill = sub.add_parser("fill", help="set input REF's value to TEXT")
+    fill.add_argument("ref")
+    fill.add_argument("text")
+    select = sub.add_parser("select", help="choose options of select REF by value or label")
+    select.add_argument("ref")
+    select.add_argument("values", nargs="+")
+    sub.add_parser("hover", help="move the mouse over REF").add_argument("ref")
+    sub.add_parser("type", help="type TEXT with the keyboard into the focused element").add_argument("text")
+    sub.add_parser("press", help="press KEY, e.g. Enter, Tab, Control+a").add_argument("key")
+    sub.add_parser("scroll", help="scroll most of a screen").add_argument("direction", choices=["down", "up"], nargs="?", default="down")
+    shot = sub.add_parser("screenshot", help="save a PNG of the viewport and print its path")
+    shot.add_argument("path", nargs="?")
+    shot.add_argument("--full", action="store_true", help="the whole page, not just the viewport")
+    sub.add_parser("back", help="go back")
+    sub.add_parser("forward", help="go forward")
+    sub.add_parser("reload", help="reload")
+    sub.add_parser("eval", help="evaluate JS in an isolated world and print the JSON result").add_argument("js")
+    sub.add_parser("tabs", help="list tabs, * marks the active one")
+    sub.add_parser("tab", help="make tab INDEX active").add_argument("index")
+    sub.add_parser("newtab", help="open a tab, at URL when given, and make it active").add_argument("url", nargs="?")
+    sub.add_parser("closetab", help="close the active tab")
+    sub.add_parser("downloads", help="wait a second for downloads starting, save them, list ~/Downloads oldest first")
+    for name, text in ("start", "start Chrome if it is not running"), ("restart", "close Chrome and start it again"):
+        sub.add_parser(name, help=text).add_argument(
+            "--profile", help="Chrome's profile dir, cookies and logins (default ~/.chrome-profile)"
+        )
+    sub.add_parser("stop", help="close Chrome")
+    a = ap.parse_args()
+    match a.cmd:
+        case "snapshot":
+            return a.cmd, [a.ref, a.depth]
+        case "screenshot":
+            path = os.path.abspath(a.path or f"/tmp/patchright-cli-{time.strftime('%Y%m%d-%H%M%S')}.png")
+            return a.cmd, [path, "full" if a.full else "viewport"]
+        case "newtab":
+            return a.cmd, [a.url] if a.url else []
+        case "start":
+            return a.cmd, [os.path.abspath(a.profile)] if a.profile else []
+        case "restart":
+            return a.cmd, [os.path.abspath(a.profile or PROFILE)]
+    args: list[str] = []
+    for k, v in vars(a).items():
+        if k != "cmd":
+            args.extend(v if isinstance(v, list) else [v])
+    return a.cmd, args
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == [DAEMON_ARG]:
+        serve(sys.argv[2])
+    else:
+        # Piped into head, exit quietly like other CLIs.
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        request(*parse())

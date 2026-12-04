@@ -1,0 +1,76 @@
+#!/bin/sh
+# gdrive-check SECRET: checks a gdrive_* secret and that its service account lists the folder, with a hint per failure.
+set -u
+KEYS="RCLONE_DRIVE_SERVICE_ACCOUNT_CREDENTIALS RCLONE_DRIVE_ROOT_FOLDER_ID RCLONE_DRIVE_SCOPE"
+
+usage() {
+  cat <<'EOF'
+usage: gdrive-check SECRET
+
+Checks that SECRET, a Computronium secret holding a Google Drive connection (gdrive skill), has its keys set and that its service account
+can list the folder. Prints the service account's email (what the folder must be shared with), the folder
+link and scope, then OK, EMPTY or FAIL with what to do. Never prints secret values.
+Exit 0 when the folder lists entries, 1 otherwise. Runs where the compc CLI is logged in (compc secrets exec).
+EOF
+}
+
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+  "") usage >&2; exit 2 ;;
+  --in-secret) secret="$2" ;;
+  *) exec compc secrets exec "$1" -- "$0" --in-secret "$1" ;;
+esac
+
+# From here on the secret's keys are in the env.
+fail() { echo "FAIL $secret: $*"; exit 1; }
+
+missing=""
+for k in $KEYS; do
+  eval "v=\${$k-}"
+  [ -n "$v" ] || missing="$missing $k"
+done
+[ -z "$missing" ] || fail "unset keys:$missing; a person sets them (compc secrets set; the google_drive integration template says how)"
+
+email="$(printf %s "$RCLONE_DRIVE_SERVICE_ACCOUNT_CREDENTIALS" | tr -d '\n' |
+  sed -n 's/.*"client_email"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+[ -n "$email" ] || fail "RCLONE_DRIVE_SERVICE_ACCOUNT_CREDENTIALS is not a service account JSON key (no client_email)"
+echo "service account: $email"
+echo "folder: https://drive.google.com/drive/folders/$RCLONE_DRIVE_ROOT_FOLDER_ID"
+echo "scope: $RCLONE_DRIVE_SCOPE"
+
+err="$(mktemp)"
+trap 'rm -f "$err"' EXIT
+if entries="$(rclone lsf --max-depth 1 --retries 1 --low-level-retries 2 :drive: 2>"$err")"; then
+  if [ -n "$entries" ]; then
+    echo "OK $secret: $(printf '%s\n' "$entries" | wc -l) entries at the top of the folder"
+    exit 0
+  fi
+  # An empty list is also what Drive answers for a folder this account cannot see; the shared-with-me list tells them apart.
+  shared="$(rclone lsjson --dirs-only --drive-shared-with-me --drive-root-folder-id "" :drive: 2>/dev/null)"
+  case "$shared" in
+    *"\"ID\":\"$RCLONE_DRIVE_ROOT_FOLDER_ID\""*)
+      echo "EMPTY $secret: the folder is shared with $email but lists nothing: it is empty, or Drive is still applying the share to its files (minutes on large folders)" ;;
+    *)
+      echo "EMPTY $secret: the folder is not visible to $email: a wrong folder ID, or not shared with that email; ask a person to share it (the google_drive integration template says how)" ;;
+  esac
+  exit 1
+fi
+
+# Google's own reason first, rclone's wrapper (which leads with the request URL) last.
+{ grep -m1 -oE 'googleapi: Error [0-9]+: .*' "$err" || grep -m1 -oE 'Response: .*' "$err" ||
+  grep -m1 -E 'CRITICAL|ERROR' "$err" || tail -n 3 "$err"; } | cut -c1-300
+case "$(cat "$err")" in
+  *accessNotConfigured* | *"has not been used in project"*)
+    fail "the Drive API is off in the key's GCP project; a person enables it at the URL above" ;;
+  *invalid_grant*)
+    fail "Google refused the key: it was deleted or rotated, or the service account was deleted or disabled; a person issues a new key" ;;
+  *"error processing credentials"*)
+    fail "RCLONE_DRIVE_SERVICE_ACCOUNT_CREDENTIALS is not valid JSON; a person sets the key file's content again" ;;
+  *notFound* | *"File not found"*)
+    fail "the folder ID is wrong or not shared with $email" ;;
+  *rateLimitExceeded* | *"Rate Limit"* | *"rate limit"*)
+    fail "Drive is throttling this project; retry in a few minutes" ;;
+  *"no such host"* | *"i/o timeout"* | *"connection refused"*)
+    fail "cannot reach Google from this sandbox" ;;
+  *) fail "unrecognized error above" ;;
+esac

@@ -1,0 +1,5 @@
+{
+  "dependencies": ["platform:node@latest"],
+  "secrets": [["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]],
+  "egress_hosts": ["api.anthropic.com"]
+}

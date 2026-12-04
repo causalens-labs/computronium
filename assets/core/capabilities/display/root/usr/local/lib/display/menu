@@ -1,0 +1,5 @@
+#!/bin/sh
+# The desktop menu's programs from other capabilities (jwmrc includes this at jwm's start): those installed show.
+echo '<JWM>'
+if command -v google-chrome >/dev/null; then echo '<Program label="Google Chrome">google-chrome</Program>'; fi
+echo '</JWM>'

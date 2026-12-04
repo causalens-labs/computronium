@@ -1,0 +1,4 @@
+{
+  "user": "worker",
+  "command": ["/usr/local/lib/display/vnc"]
+}

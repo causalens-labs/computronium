@@ -1,0 +1,6 @@
+{
+  "user": "worker",
+  "command": ["/usr/local/lib/display/service"],
+  "ready": ["xdpyinfo", "-display", ":99"],
+  "export": {"DISPLAY": ":99"}
+}

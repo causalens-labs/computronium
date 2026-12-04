@@ -1,0 +1,7 @@
+#!/bin/sh
+# The vnc service (/etc/sandbox/services.d/vnc.json): x11vnc on :99 at 127.0.0.1:5900 (sandboxagent.VNCAddr) for live views.
+set -eu
+# x11vnc exits without its display, so it waits for the display service rather than spending restarts.
+until xdpyinfo -display :99 >/dev/null 2>&1; do sleep 0.2; done
+# -localhost keeps it off the network, so no password: only processes in the VM and the relay reach it.
+exec x11vnc -display :99 -localhost -rfbport 5900 -forever -shared -nopw -quiet

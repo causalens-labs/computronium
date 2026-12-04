@@ -1,0 +1,5 @@
+{
+  "dependencies": ["platform:node@latest"],
+  "secrets": [["CODEX_ACCESS_TOKEN", "CODEX_API_KEY"]],
+  "egress_hosts": ["api.openai.com", "chatgpt.com"]
+}

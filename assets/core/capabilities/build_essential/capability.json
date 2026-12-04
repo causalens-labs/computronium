@@ -1,0 +1,11 @@
+{
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "build_essential",
+      "category": "tools",
+      "description": "Compile C or C++ code, build native extensions, or run Go with cgo or the race detector",
+      "injection": "gcc, g++ and make are installed (Ubuntu's build-essential) for this task: cgo and `go test -race` work, as do native Python or Node extensions built from source."
+    }
+  ]
+}

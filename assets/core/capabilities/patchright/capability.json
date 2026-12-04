@@ -1,0 +1,13 @@
+{
+  "skills": [{"name": "patchright", "path": "/usr/share/patchright/skills/patchright"}],
+  "dependencies": ["platform:python@latest", "platform:display@latest"],
+  "egress_hosts": ["*"],
+  "contexts": [
+    {
+      "slug": "real-browser",
+      "category": "tools",
+      "description": "Browse sites that block bots, with a real Chrome that keeps its logins",
+      "injection": "Load the patchright skill and use patchright-cli, headed Google Chrome on the display service, for this task. Downloads land in ~/Downloads: copy ones the user should get to ~/workspace."
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+# Models for every satchelfs_service operation; the raw file routes are hand-written. See generate.go.
+package: satchelfsclient
+generate:
+  models: true
+output-options:
+  # Keeps the package stdlib-only: no runtime UUID type.
+  type-mapping:
+    string:
+      formats:
+        uuid:
+          type: string
+  include-operation-ids:
+    - copy-file
+    - create-admin
+    - create-bucket
+    - create-group
+    - delete-admin
+    - delete-bucket
+    - delete-entry
+    - delete-group
+    - get-bucket-usage
+    - get-entry
+    - get-group
+    - get-group-usage
+    - list-admins
+    - list-buckets
+    - list-changes
+    - list-entries
+    - list-groups
+    - list-tokens
+    - list-versions
+    - make-dir
+    - mint-token
+    - patch-group
+    - prune
+    - purge
+    - rename-entry
+    - restore-file
+    - revoke-token

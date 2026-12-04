@@ -1,0 +1,5 @@
+matplotlib
+seaborn
+plotly
+altair
+vl-convert-python

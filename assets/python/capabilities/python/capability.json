@@ -1,0 +1,11 @@
+{
+  "egress_hosts": ["pypi.org", "files.pythonhosted.org"],
+  "contexts": [
+    {
+      "slug": "python",
+      "category": "analysis",
+      "description": "Write and run Python code",
+      "injection": "Use Python 3.13 for this task: python on PATH runs the shared env /home/worker/.venv, and uv is installed. Write code in /tmp or ~/src and put results the user should get in ~/workspace. When a package is missing, `compc capabilities search NAME` for a capability with it before installing it yourself."
+    }
+  ]
+}

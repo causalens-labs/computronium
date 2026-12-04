@@ -1,0 +1,7 @@
+#!/bin/sh
+# The wm service (/etc/sandbox/services.d/wm.json): jwm on :99, so maximize, popups and a VNC view behave like a desktop.
+set -eu
+# jwm exits without its display, so it waits for the display service rather than spending restarts.
+until xdpyinfo -display :99 >/dev/null 2>&1; do sleep 0.2; done
+# One desktop, a panel and a menu (jwmrc).
+DISPLAY=:99 exec jwm -f /usr/local/lib/display/jwmrc

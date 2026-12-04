@@ -1,0 +1,1 @@
+{"name": "Cloudflare CLI", "description": "cf and wrangler, Cloudflare's CLIs (npm, pinned), and Cloudflare's cf-cli skill; no credentials, grant CLOUDFLARE_API_TOKEN in a credential with host api.cloudflare.com", "version": "1.0.0-rc.7"}

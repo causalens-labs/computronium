@@ -1,0 +1,12 @@
+{
+  "dependencies": ["platform:python@latest"],
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "ml-models",
+      "category": "analysis",
+      "description": "Build prediction models and run statistical tests in Python",
+      "injection": "Use scikit-learn, statsmodels, xgboost and lightgbm from /home/worker/.venv for this task. Evaluate models on held-out data and report the metrics with the result."
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "secrets": [["EMAIL_PASSWORD"]],
+  "skills": [{"name": "email", "path": "/usr/share/email/skills/email"}],
+  "egress_hosts": ["*"],
+  "contexts": [
+    {
+      "slug": "email",
+      "category": "integrations",
+      "description": "Read, search and send email from a mailbox, such as Fastmail, Gmail or a company mail server",
+      "injection": "Load the email skill and follow it for this task: check the mailbox with `email SECRET account check` first, then read, search and send with `email SECRET --json ...` on the mailbox secret the task names (its integration's slug). Without one granted, add its integration from `compc integrations list` with `compc self add-integration SLUG`, else tell the user to create one from the email templates (Gmail, Fastmail, iCloud Mail, Other email)."
+    }
+  ]
+}

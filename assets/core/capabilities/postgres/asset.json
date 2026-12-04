@@ -1,0 +1,1 @@
+{"name": "PostgreSQL", "description": "The packaged PostgreSQL server and client from apt, run as a VM service on 127.0.0.1:5432 with superuser worker and data in /var/lib/postgresql/data", "version": "1"}

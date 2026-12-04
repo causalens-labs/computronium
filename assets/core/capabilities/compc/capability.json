@@ -1,0 +1,34 @@
+{
+  "skills": [
+    {"name": "compc", "path": "/usr/share/compc/skills/compc"},
+    {"name": "setup_interview", "path": "/usr/share/compc/skills/setup_interview"}
+  ],
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "setup-interview",
+      "category": "setup",
+      "description": "Set this worker up: it asks about your work and configures itself",
+      "injection": "Load the setup_interview skill and follow it: interview the user about their work, then propose your setup and apply it once they agree.",
+      "first_thread": true
+    },
+    {
+      "slug": "self-edit",
+      "category": "platform",
+      "description": "Change this worker: its tools, model, instructions or resources",
+      "injection": "The user wants to change you. Load the compc skill and follow /usr/share/compc/skills/compc/self_edit.md: run `compc self` first, keep the request's changes in one proposal, and reply one line per change with its revision, current or waiting for a developer to approve it."
+    },
+    {
+      "slug": "schedule",
+      "category": "platform",
+      "description": "Have this worker do something later, or on a regular schedule",
+      "injection": "The user wants this done later or on a schedule. Create a reminder with `compc reminders create SLUG --text '...'`, with --in or --at for once, or --cron and --timezone to repeat; ask their timezone if you do not know it. The text says exactly what to do when it fires and where the result goes. `compc reminders list` shows existing ones: update one rather than add a duplicate. Confirm the schedule in one sentence."
+    },
+    {
+      "slug": "memory",
+      "category": "platform",
+      "description": "Have this worker remember something for future conversations",
+      "injection": "The user wants you to remember something across conversations. Save it with `compc memory add STORE 'TEXT'`: notes unless a better store fits (`compc memory stores`). Content longer than an entry goes in a file in ~/shared, with an entry pointing to it. Confirm in one sentence."
+    }
+  ]
+}

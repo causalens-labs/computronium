@@ -1,0 +1,3 @@
+{
+  "egress_hosts": ["registry.npmjs.org"]
+}

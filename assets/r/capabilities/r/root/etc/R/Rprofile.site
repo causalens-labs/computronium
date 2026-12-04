@@ -1,0 +1,13 @@
+# Site R profile from the r capability: CRAN comes from Posit Package Manager's prebuilt binaries for this Ubuntu release.
+local({
+  release <- grep("^VERSION_CODENAME=", readLines("/etc/os-release"), value = TRUE)
+  codename <- sub("^VERSION_CODENAME=", "", release)
+  options(
+    repos = c(CRAN = sprintf("https://p3m.dev/cran/__linux__/%s/latest", codename)),
+    # P3M serves binaries only to clients that send R's version and platform in the user agent.
+    HTTPUserAgent = sprintf("R/%s R (%s)", getRversion(), paste(getRversion(), R.version["platform"], R.version["arch"], R.version["os"])),
+    Ncpus = parallel::detectCores(),
+    # R's 60s default aborts large binary downloads.
+    timeout = max(600, getOption("timeout"))
+  )
+})

@@ -1,0 +1,15 @@
+{
+  "dependencies": ["platform:node@latest"],
+  "skills": [{"name": "cf-cli", "path": "/usr/share/cloudflare/skills/cf-cli"}],
+  "secrets": [["CLOUDFLARE_API_TOKEN"]],
+  "egress_hosts": ["api.cloudflare.com", "developers.cloudflare.com", "ai-search.developers.cloudflare.com", "*.workers.dev", "*.pages.dev", "registry.npmjs.org"],
+  "build_egress_hosts": ["registry.npmjs.org", "codeload.github.com"],
+  "contexts": [
+    {
+      "slug": "cloudflare",
+      "category": "integrations",
+      "description": "Work with Cloudflare: DNS, zones, Workers, storage and other account resources",
+      "injection": "Load the cf-cli skill and follow it, using the Cloudflare CLI cf for this task, and wrangler in projects it says keep Wrangler. It authenticates with the CLOUDFLARE_API_TOKEN secret, as does wrangler, never a login: check `cf auth whoami`; without it, add its integration from `compc integrations list` with `compc self add-integration SLUG`, else tell the user to create one from the cloudflare template. Preview changes with --dry-run before running them."
+    }
+  ]
+}

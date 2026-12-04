@@ -1,0 +1,12 @@
+{
+  "dependencies": ["platform:python@latest"],
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "charts",
+      "category": "analysis",
+      "description": "Make charts and plots in Python",
+      "injection": "Make the charts with matplotlib, seaborn, plotly or altair from /home/worker/.venv; vl-convert-python exports altair charts to PNG or SVG. Put images and HTML charts the user should see in ~/workspace."
+    }
+  ]
+}

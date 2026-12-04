@@ -1,0 +1,12 @@
+{
+  "dependencies": ["platform:r@latest"],
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "r-report",
+      "category": "analysis",
+      "description": "Deliver the work as a written report (R Markdown)",
+      "injection": "Deliver this as an R Markdown report: rmarkdown, knitr and pandoc are installed. Render it to HTML or Word with `Rscript -e 'rmarkdown::render(\"report.Rmd\")'`; PDF needs LaTeX, which is not installed. Put the .Rmd and the rendered file in ~/workspace."
+    }
+  ]
+}

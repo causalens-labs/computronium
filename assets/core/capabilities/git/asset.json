@@ -1,0 +1,1 @@
+{"name": "Git", "description": "git, git-lfs and an ssh client from apt; /etc/gitconfig sets main, pull.ff=only and the lfs filters, no identity", "version": "1"}

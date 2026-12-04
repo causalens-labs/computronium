@@ -1,0 +1,1 @@
+{"name": "Google Cloud CLI", "description": "google-cloud-cli (pinned) from Google's signed apt repo and python3-numpy, with CLOUDSDK_PYTHON* in /etc/profile.d/gcloud.sh; no credentials", "version": "594.0.0"}

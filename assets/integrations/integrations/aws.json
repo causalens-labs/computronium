@@ -1,0 +1,51 @@
+{
+  "name": "AWS",
+  "description": "The AWS CLI as an IAM user with an access key.",
+  "capabilities": [
+    "platform:aws@latest"
+  ],
+  "secrets": [
+    {
+      "kind": "env",
+      "keys": [
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY"
+      ],
+      "public_keys": [
+        "AWS_REGION",
+        "AWS_ROLE_ARN"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "markdown": "## Create an IAM user and access key\n\n1. IAM console > Users > Create user, e.g. `compc-worker`. No console access.\n2. Permissions: attach only the policies the work needs, e.g. `AmazonS3ReadOnlyAccess`, or better a customer managed policy limited to its buckets or tables. Never `AdministratorAccess` or `PowerUserAccess`.\n3. Or keep the user powerless: give it only `sts:AssumeRole` on one role that holds the permissions, and fill in the role ARN below.\n4. The user > Security credentials > Create access key > Application running outside AWS.\n5. Copy the access key ID and secret access key. AWS shows the secret once.\n\nAn organization's SCPs can deny what the policy allows, and some orgs forbid IAM user access keys. Rotate the key yearly."
+    },
+    {
+      "key": "AWS_ACCESS_KEY_ID",
+      "label": "Access key ID",
+      "help": "Starts with AKIA.",
+      "pattern": "^AKIA[A-Z0-9]{16}$"
+    },
+    {
+      "key": "AWS_SECRET_ACCESS_KEY",
+      "label": "Secret access key",
+      "help": "40 characters, shown once when the key is created.",
+      "pattern": "^[A-Za-z0-9/+]{40}$"
+    },
+    {
+      "key": "AWS_REGION",
+      "label": "Region",
+      "help": "The default region.",
+      "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]$",
+      "default": "us-east-1"
+    },
+    {
+      "key": "AWS_ROLE_ARN",
+      "label": "Role ARN",
+      "help": "A role the worker assumes, when the user only holds sts:AssumeRole.",
+      "pattern": "^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$",
+      "optional": true
+    }
+  ]
+}

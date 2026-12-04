@@ -1,0 +1,1 @@
+{"name": "GitLab CLI", "description": "glab (gitlab-org/cli, pinned .deb, sha256-checked); no credentials, grant GITLAB_TOKEN in a credential with host gitlab.com or your GitLab's", "version": "1.131.0"}

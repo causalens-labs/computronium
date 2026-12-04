@@ -1,0 +1,2 @@
+# System uv config from the python capability: only uv-managed interpreters, so the shared env never picks up the image's python.
+python-preference = "only-managed"

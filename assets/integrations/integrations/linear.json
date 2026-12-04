@@ -1,0 +1,15 @@
+{
+  "name": "Linear (MCP)",
+  "description": "Linear's remote MCP server, logged in with OAuth.",
+  "mcp_connections": [
+    {
+      "server_url": "https://mcp.linear.app/mcp",
+      "scopes": []
+    }
+  ],
+  "steps": [
+    {
+      "markdown": "## Connect\n\nNothing to paste. After creating the integration, press Connect on its page and log in to Linear as the account the worker acts as. Its access is that account's."
+    }
+  ]
+}

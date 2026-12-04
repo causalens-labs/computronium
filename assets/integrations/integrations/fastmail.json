@@ -1,0 +1,86 @@
+{
+  "name": "Fastmail",
+  "description": "One Fastmail mailbox over IMAP and SMTP with an app password.",
+  "capabilities": [
+    "platform:email@latest"
+  ],
+  "secrets": [
+    {
+      "kind": "env",
+      "keys": [
+        "EMAIL_PASSWORD"
+      ],
+      "public_keys": [
+        "EMAIL_ADDRESS",
+        "EMAIL_IMAP_HOST",
+        "EMAIL_SMTP_HOST",
+        "EMAIL_USER",
+        "EMAIL_NAME",
+        "EMAIL_IMAP_PORT",
+        "EMAIL_SMTP_PORT",
+        "EMAIL_SAVE_SENT"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "markdown": "## Get an app password\n\nOne integration is one mailbox. Use a dedicated mailbox where you can: the worker reads and sends everything in it.\n\n1. Settings > Privacy & Security > Connected apps & API tokens > Manage app passwords and access.\n2. New app password, with IMAP and SMTP access.\n3. Copy it.\n\nBasic plans have no IMAP or SMTP."
+    },
+    {
+      "key": "EMAIL_PASSWORD",
+      "label": "App password",
+      "help": "Never the account's main password."
+    },
+    {
+      "key": "EMAIL_ADDRESS",
+      "label": "Address",
+      "help": "The address it sends as, also the login.",
+      "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+    },
+    {
+      "key": "EMAIL_IMAP_HOST",
+      "label": "IMAP host",
+      "pattern": "^[A-Za-z0-9.-]+$",
+      "default": "imap.fastmail.com"
+    },
+    {
+      "key": "EMAIL_SMTP_HOST",
+      "label": "SMTP host",
+      "pattern": "^[A-Za-z0-9.-]+$",
+      "default": "smtp.fastmail.com"
+    },
+    {
+      "key": "EMAIL_IMAP_PORT",
+      "label": "IMAP port",
+      "help": "993 for TLS; any other port uses STARTTLS.",
+      "pattern": "^[0-9]{1,5}$",
+      "default": "993"
+    },
+    {
+      "key": "EMAIL_SMTP_PORT",
+      "label": "SMTP port",
+      "help": "465 for TLS; any other port, e.g. 587, uses STARTTLS.",
+      "pattern": "^[0-9]{1,5}$",
+      "default": "465"
+    },
+    {
+      "key": "EMAIL_SAVE_SENT",
+      "label": "Save sent mail",
+      "help": "true copies sent mail to Sent.",
+      "pattern": "^(true|false)$",
+      "default": "true"
+    },
+    {
+      "key": "EMAIL_USER",
+      "label": "Login",
+      "help": "Only when the login is not the address.",
+      "optional": true
+    },
+    {
+      "key": "EMAIL_NAME",
+      "label": "Sender name",
+      "help": "The display name on sent mail.",
+      "optional": true
+    }
+  ]
+}

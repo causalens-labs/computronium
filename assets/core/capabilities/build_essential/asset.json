@@ -1,0 +1,1 @@
+{"name": "Build essentials", "description": "gcc, g++, make and the libc headers from Ubuntu's build-essential, so cgo, `go test -race` and native extensions build", "version": "1"}

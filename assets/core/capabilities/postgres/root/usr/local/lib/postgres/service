@@ -1,0 +1,24 @@
+#!/bin/sh
+# The postgres service (/etc/sandbox/services.d/postgres.json): initializes /var/lib/postgresql/data once, then runs the server in the foreground.
+set -eu
+PGDATA=/var/lib/postgresql/data
+bin="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)"
+if [ ! -s "$PGDATA/PG_VERSION" ]; then
+  mkdir -p -m 700 "$PGDATA"
+  "$bin/initdb" -D "$PGDATA" -U worker --auth=trust -E UTF8
+  # libpq's default database is the user's name, so a bare psql as worker connects.
+  echo 'CREATE DATABASE worker;' | "$bin/postgres" --single -D "$PGDATA" postgres >/dev/null
+fi
+# The socket goes to libpq's default /run/postgresql, the spec's runtime_dir.
+"$bin/postgres" -D "$PGDATA" -c listen_addresses=127.0.0.1 -p 5432 -k /run/postgresql &
+pid=$!
+# TERM is postgres' smart shutdown, which waits for every client to leave; INT is the fast one.
+trap 'kill -INT "$pid"' TERM
+status=0
+wait "$pid" || status=$?
+# A trapped TERM returns from wait before postgres has exited.
+if kill -0 "$pid" 2>/dev/null; then
+  status=0
+  wait "$pid" || status=$?
+fi
+exit "$status"

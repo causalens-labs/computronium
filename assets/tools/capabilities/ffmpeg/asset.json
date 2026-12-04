@@ -1,0 +1,1 @@
+{"name": "FFmpeg", "description": "ffmpeg and ffprobe from Ubuntu 24.04's apt (upstream 6.1.1, security-patched by Ubuntu) to convert, cut and inspect audio and video", "version": "6.1.1"}

@@ -1,0 +1,12 @@
+{
+  "dependencies": ["platform:r@latest"],
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "r-data-tables",
+      "category": "analysis",
+      "description": "Clean, reshape and summarize data tables in R",
+      "injection": "Use the tidyverse (dplyr, tidyr, readr), data.table, duckdb and janitor in R for this task."
+    }
+  ]
+}

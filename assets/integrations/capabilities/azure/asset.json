@@ -1,0 +1,1 @@
+{"name": "Azure CLI", "description": "azure-cli (pinned) from Microsoft's signed apt repo; no credentials, workers log in as a service principal from an env bundle", "version": "2.93.0"}

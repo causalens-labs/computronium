@@ -1,0 +1,11 @@
+{
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "ffmpeg",
+      "category": "tools",
+      "description": "Convert, cut, compress or inspect audio and video files, or pull frames and sound out of a video",
+      "injection": "Use ffmpeg and ffprobe for this task: `ffprobe -hide_banner FILE` to inspect, `ffmpeg -hide_banner -i IN ... OUT` to convert, cut (-ss/-to), extract audio (-vn) or frames (-vf fps=1). Work in /tmp or ~/src and put files the user should get in ~/workspace."
+    }
+  ]
+}

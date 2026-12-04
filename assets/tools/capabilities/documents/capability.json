@@ -1,0 +1,12 @@
+{
+  "skills": [{"name": "documents", "path": "/usr/share/documents/skills/documents"}],
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "documents",
+      "category": "tools",
+      "description": "Read, convert and produce Word, Excel, PowerPoint and PDF files, including scanned PDFs",
+      "injection": "Load the documents skill and follow it: headless LibreOffice (soffice), poppler-utils, qpdf, tesseract, ocrmypdf and pandoc are installed. Work in /tmp or ~/src and put files the user should get in ~/workspace."
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "dependencies": ["platform:r@latest"],
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "r-ml-models",
+      "category": "analysis",
+      "description": "Build prediction models in R",
+      "injection": "Use tidymodels with ranger or xgboost in R for this task. Evaluate models by resampling and report the metrics with the result."
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+# System git config from the git capability, unpacked at image build; identity is left to whoever commits.
+[init]
+	defaultBranch = main
+[pull]
+	ff = only
+[filter "lfs"]
+	clean = git-lfs clean -- %f
+	smudge = git-lfs smudge -- %f
+	process = git-lfs filter-process
+	required = true

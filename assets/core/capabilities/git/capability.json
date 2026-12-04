@@ -1,0 +1,11 @@
+{
+  "egress_hosts": ["*"],
+  "contexts": [
+    {
+      "slug": "git",
+      "category": "tools",
+      "description": "Work with code repositories using Git",
+      "injection": "Use git, with git-lfs and ssh, for this task. Clone into ~/src or /tmp: ~/workspace and ~/shared refuse .git. No identity is set: set user.name and user.email in the repo before committing. Credentials come from a granted secret (`compc self` lists them), used through `compc secrets exec`; never write a token into a remote URL. A granted ssh_key secret signs for ssh and git over SSH through `SSH_AUTH_SOCK` (`ssh-add -l` lists it); the git host must be in your egress hosts."
+    }
+  ]
+}

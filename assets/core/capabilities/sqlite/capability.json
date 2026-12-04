@@ -1,0 +1,11 @@
+{
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "sqlite",
+      "category": "tools",
+      "description": "Store and query data in a SQLite database file",
+      "injection": "Use the sqlite3 CLI for this task. Work on the database file in /tmp or ~/src, the fast disk, and copy the finished file to ~/workspace when the user should get it."
+    }
+  ]
+}

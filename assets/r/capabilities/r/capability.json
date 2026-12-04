@@ -1,0 +1,11 @@
+{
+  "egress_hosts": ["p3m.dev"],
+  "contexts": [
+    {
+      "slug": "r",
+      "category": "analysis",
+      "description": "Write and run R code",
+      "injection": "Use R for this task: Rscript runs scripts, and packages from the r_* capabilities are in /home/worker/.R/library. Write code in /tmp or ~/src and put results the user should get in ~/workspace. When a package is missing, `compc capabilities search NAME` for a capability with it before installing it with pak."
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "name": "Google Cloud (gcloud)",
+  "description": "The gcloud, gsutil and bq CLIs as a service account with a JSON key.",
+  "capabilities": [
+    "platform:gcloud@latest"
+  ],
+  "secrets": [
+    {
+      "kind": "env",
+      "keys": [
+        "GCLOUD_KEY_JSON"
+      ],
+      "public_keys": [
+        "CLOUDSDK_CORE_PROJECT"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "markdown": "## Create a service account key\n\n```sh\nP=my-gcp-project SA=compc-worker\ngcloud iam service-accounts create $SA --project $P\ngcloud projects add-iam-policy-binding $P --member serviceAccount:$SA@$P.iam.gserviceaccount.com --role ROLE\ngcloud iam service-accounts keys create key.json --iam-account $SA@$P.iam.gserviceaccount.com\n```\n\n- Grant only the roles the work needs, one binding each: e.g. `roles/bigquery.dataViewer` and `roles/bigquery.jobUser` to query BigQuery, `roles/storage.objectViewer` to read buckets. Never Owner or Editor.\n- Enable each API the work calls, e.g. `gcloud services enable bigquery.googleapis.com --project $P`.\n- Key creation refused: the org policy `iam.managed.disableServiceAccountKeyCreation` is on. A policy admin overrides it on that project."
+    },
+    {
+      "key": "GCLOUD_KEY_JSON",
+      "label": "Service account key",
+      "help": "The whole content of key.json.",
+      "pattern": "\"type\":\\s*\"service_account\"",
+      "multiline": true
+    },
+    {
+      "key": "CLOUDSDK_CORE_PROJECT",
+      "label": "Project ID",
+      "help": "The default project for gcloud, bq and gsutil.",
+      "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
+    }
+  ]
+}

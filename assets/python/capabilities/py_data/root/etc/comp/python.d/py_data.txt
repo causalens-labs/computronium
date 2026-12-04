@@ -1,0 +1,6 @@
+numpy
+scipy
+pandas
+polars
+pyarrow
+duckdb

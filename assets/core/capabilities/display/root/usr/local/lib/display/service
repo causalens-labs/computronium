@@ -1,0 +1,8 @@
+#!/bin/sh
+# The display service (/etc/sandbox/services.d/display.json): Xvfb on :99; jwm and x11vnc are their own services.
+set -eu
+# /tmp is emptied at each VM start and Xvfb only creates its socket dir as root.
+mkdir -p -m 1777 /tmp/.X11-unix
+# -nolisten tcp keeps it on the local socket only.
+# 1536x864 is a common laptop screen: an unremarkable fingerprint, cheaper to render and stream than 1080p.
+exec Xvfb :99 -screen 0 1536x864x24 -nolisten tcp

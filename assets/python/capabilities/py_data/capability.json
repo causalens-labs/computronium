@@ -1,0 +1,12 @@
+{
+  "dependencies": ["platform:python@latest"],
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "data-tables",
+      "category": "analysis",
+      "description": "Clean, combine and summarize data tables and files in Python",
+      "injection": "Use the Python data stack in /home/worker/.venv for this task: pandas or polars for tables, duckdb for SQL over CSV and Parquet files, pyarrow for Parquet and Arrow, numpy and scipy for numerics."
+    }
+  ]
+}

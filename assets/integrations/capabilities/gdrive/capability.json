@@ -1,0 +1,13 @@
+{
+  "secrets": [["RCLONE_DRIVE_SERVICE_ACCOUNT_CREDENTIALS"]],
+  "skills": [{"name": "gdrive", "path": "/usr/share/gdrive/skills/gdrive"}],
+  "egress_hosts": ["www.googleapis.com", "oauth2.googleapis.com", "docs.google.com"],
+  "contexts": [
+    {
+      "slug": "google-drive",
+      "category": "integrations",
+      "description": "Read files from a shared Google Drive folder, or save files to it",
+      "injection": "Load the gdrive skill and follow it for this task: check access with gdrive-check first, then use rclone through `compc secrets exec` on the gdrive_* secret the task needs."
+    }
+  ]
+}

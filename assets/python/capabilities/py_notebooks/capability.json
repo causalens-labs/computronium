@@ -1,0 +1,12 @@
+{
+  "dependencies": ["platform:python@latest"],
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "notebook",
+      "category": "analysis",
+      "description": "Deliver the work as a Jupyter notebook",
+      "injection": "Deliver this as a Jupyter notebook: jupyterlab, ipykernel, nbconvert, papermill and ipywidgets are in /home/worker/.venv. Execute it (papermill or `jupyter nbconvert --execute`) so its outputs are saved, and put the .ipynb and an HTML export in ~/workspace."
+    }
+  ]
+}

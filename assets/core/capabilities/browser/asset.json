@@ -1,0 +1,1 @@
+{"name": "Browser (Chromium, Playwright, agent-browser)", "description": "One headless Chromium at /opt/ms-playwright (Playwright 1.63.0, owned by worker) and agent-browser 0.38.2, env in /etc/profile.d/browser.sh", "version": "1"}

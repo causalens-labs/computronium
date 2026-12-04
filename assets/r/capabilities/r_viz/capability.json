@@ -1,0 +1,12 @@
+{
+  "dependencies": ["platform:r@latest"],
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "r-charts",
+      "category": "analysis",
+      "description": "Make charts and formatted tables in R",
+      "injection": "Make the charts with ggplot2 (patchwork to combine, ggrepel for labels, viridis palettes), interactive ones with plotly, and tables with gt, in R. Put them in ~/workspace."
+    }
+  ]
+}

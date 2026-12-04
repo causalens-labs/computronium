@@ -1,0 +1,12 @@
+{
+  "skills": [{"name": "postgres", "path": "/usr/share/postgres/skills/postgres"}],
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "postgres",
+      "category": "tools",
+      "description": "Use a PostgreSQL database inside this worker",
+      "injection": "Load the postgres skill and use the PostgreSQL server running in this VM for this task: psql or DATABASE_URL, superuser worker on 127.0.0.1:5432."
+    }
+  ]
+}

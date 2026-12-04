@@ -1,0 +1,11 @@
+{
+  "egress_hosts": ["*.googleapis.com", "tunnel.cloudproxy.app"],
+  "contexts": [
+    {
+      "slug": "google-cloud",
+      "category": "integrations",
+      "description": "Work with Google Cloud: projects, storage, BigQuery and other services",
+      "injection": "Use the Google Cloud CLI (gcloud, gsutil, bq) for this task, after `. /etc/profile.d/gcloud.sh` for its Python settings. No credentials are built in: check `gcloud auth list`; with none active, use a service account key from a granted secret (`compc self` lists them) through `compc secrets exec`, never printing it. None granted: add its integration from `compc integrations list` with `compc self add-integration SLUG`, else tell the user to create one from the google_cloud template."
+    }
+  ]
+}

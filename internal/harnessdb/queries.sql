@@ -1,0 +1,38 @@
+-- name: GetSession :one
+SELECT * FROM sessions WHERE id = ?;
+
+-- name: GetTurns :many
+SELECT * FROM turns WHERE session_id = ? ORDER BY turn_index;
+
+-- name: PutSession :exec
+INSERT INTO sessions (id, harness, model, system_prompt, cwd, harness_session_id, created_at, skills, lean, effort)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+    harness_session_id = excluded.harness_session_id,
+    effort = excluded.effort;
+
+-- name: PutTurn :exec
+INSERT INTO turns (id, session_id, turn_index, status, started_at, ended_at, exit_code,
+    inactivity_limit, runtime_limit, items, result, input_tokens, output_tokens, context_tokens, cost_usd, error_message, error_retriable)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(session_id, turn_index) DO UPDATE SET
+    status = excluded.status,
+    ended_at = excluded.ended_at,
+    exit_code = excluded.exit_code,
+    items = excluded.items,
+    result = excluded.result,
+    input_tokens = excluded.input_tokens,
+    output_tokens = excluded.output_tokens,
+    context_tokens = excluded.context_tokens,
+    cost_usd = excluded.cost_usd,
+    error_message = excluded.error_message,
+    error_retriable = excluded.error_retriable;
+
+-- name: LatestSession :one
+-- The newest session matching the optional filters, with its last turn's facts.
+SELECT s.id, s.harness, s.model, s.cwd, s.harness_session_id, t.started_at, t.ended_at, t.context_tokens
+FROM sessions s JOIN turns t ON t.session_id = s.id
+WHERE t.turn_index = (SELECT MAX(turn_index) FROM turns WHERE session_id = s.id)
+  AND (sqlc.narg(harness) IS NULL OR s.harness = sqlc.narg(harness))
+  AND (sqlc.narg(model) IS NULL OR s.model = sqlc.narg(model))
+ORDER BY s.created_at DESC LIMIT 1;

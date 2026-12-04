@@ -1,0 +1,3 @@
+#!/bin/sh
+# Runs pip3 of the shared env /home/worker/.venv; uv projects get their own .venv via `uv run`.
+exec /home/worker/.venv/bin/pip3 "$@"

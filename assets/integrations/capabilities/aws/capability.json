@@ -1,0 +1,12 @@
+{
+  "secrets": [["AWS_ACCESS_KEY_ID"]],
+  "egress_hosts": ["*.amazonaws.com"],
+  "contexts": [
+    {
+      "slug": "aws",
+      "category": "integrations",
+      "description": "Work with Amazon Web Services: S3 storage, databases, compute and other services",
+      "injection": "Use the AWS CLI v2 (`aws`) for this task, with `AWS_PAGER=\"\"` so it never waits on a pager. No credentials are built in: run it through `compc secrets exec BUNDLE -- aws ...` with a granted bundle holding AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (`compc self` lists them), never printing them, and check `aws sts get-caller-identity` first. If the bundle has AWS_ROLE_ARN, never run `aws sts assume-role` or print credentials: in one `compc secrets exec BUNDLE -- sh -c '...'`, point AWS_CONFIG_FILE at a `mktemp` file holding `[profile role]`, `role_arn = $AWS_ROLE_ARN` and `credential_source = Environment`, run `aws --profile role ...`, then remove the file. None granted: add its integration from `compc integrations list` with `compc self add-integration SLUG`, else tell the user to create one from the aws template."
+    }
+  ]
+}

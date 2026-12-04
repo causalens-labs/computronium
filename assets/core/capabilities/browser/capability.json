@@ -1,0 +1,12 @@
+{
+  "dependencies": ["platform:node@latest"],
+  "egress_hosts": ["*"],
+  "contexts": [
+    {
+      "slug": "browser",
+      "category": "tools",
+      "description": "Browse websites: open pages, read them, fill in forms, take screenshots",
+      "injection": "Use agent-browser and the headless Chromium in /opt/ms-playwright for this task, after `. /etc/profile.d/browser.sh` for their settings: `agent-browser open URL`, then `snapshot`, `click`, `fill`, `screenshot` and `close`. Playwright scripts pin playwright@1.63.0 to use the same browser. Put screenshots the user should see in ~/workspace."
+    }
+  ]
+}

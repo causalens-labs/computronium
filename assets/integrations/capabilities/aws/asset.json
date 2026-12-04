@@ -1,0 +1,1 @@
+{"name": "AWS CLI", "description": "AWS CLI v2 (pinned official zip, sha256-checked) in /usr/local/bin/aws; no credentials, workers bring an IAM access key from an env bundle", "version": "2.42.2"}

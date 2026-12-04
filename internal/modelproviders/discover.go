@@ -1,0 +1,267 @@
+package modelproviders
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+)
+
+var (
+	// ErrMissingKey is a discovery whose env has none of the keys the provider authenticates with.
+	ErrMissingKey = errors.New("missing key")
+	// ErrNotSupported is a discovery the env's credential cannot do, e.g. a Codex access token, which lists no models.
+	ErrNotSupported = errors.New("not supported")
+	// ErrUnauthorized is a provider rejecting the credential (HTTP 401 or 403).
+	ErrUnauthorized = errors.New("unauthorized")
+)
+
+const (
+	anthropicURL = "https://api.anthropic.com"
+	openAIURL    = "https://api.openai.com/v1"
+	googleURL    = "https://generativelanguage.googleapis.com/v1beta"
+	// maxPages bounds a paginated listing, which real providers finish in one or two pages.
+	maxPages = 20
+)
+
+// efforts orders the effort levels a provider reports, which come as an unordered object.
+var efforts = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// googleEfforts are the --thinking levels pi maps for a Gemini model that thinks.
+var googleEfforts = []string{"low", "medium", "high"}
+
+// openAISkip are fragments of the ids of OpenAI's models that are not chat models, which /v1/models lists alongside them.
+var openAISkip = []string{"embedding", "tts", "whisper", "dall-e", "moderation", "image", "audio", "realtime", "transcribe", "search", "davinci", "babbage", "sora"}
+
+// Test (send "write only 42" to a Model with env's keys, best effort like Discover) is not implemented yet: ENG-334.
+
+// Discover lists the model classes p serves, with the credential and endpoint keys in env (a secret bundle's values), sorted
+// by id. Parameters are best effort: effort choices where the provider says the model reasons. client is the caller's
+// webclient. Errors wrap ErrMissingKey, ErrNotSupported, ErrUnauthorized or the provider's HTTP error.
+//
+// Keys: anthropic takes ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or CLAUDE_CODE_OAUTH_TOKEN and ANTHROPIC_BASE_URL; openai
+// CODEX_API_KEY or OPENAI_API_KEY and OPENAI_BASE_URL; google GEMINI_API_KEY; openai-compatible its api_key_env, if set.
+func Discover(ctx context.Context, client *http.Client, p Provider, env map[string]string) ([]ModelClass, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	var classes []ModelClass
+	var err error
+	switch p.Type {
+	case TypeAnthropic:
+		classes, err = discoverAnthropic(ctx, client, env)
+	case TypeOpenAI:
+		key := cmp.Or(env["CODEX_API_KEY"], env["OPENAI_API_KEY"])
+		switch {
+		case key == "" && env["CODEX_ACCESS_TOKEN"] != "":
+			return nil, fmt.Errorf("discover openai models: %w with CODEX_ACCESS_TOKEN, which lists no models: it needs CODEX_API_KEY or OPENAI_API_KEY", ErrNotSupported)
+		case key == "":
+			return nil, fmt.Errorf("discover openai models: %w: CODEX_API_KEY or OPENAI_API_KEY", ErrMissingKey)
+		}
+		classes, err = discoverOpenAI(ctx, client, cmp.Or(env["OPENAI_BASE_URL"], openAIURL), key, true)
+	case TypeGoogle:
+		classes, err = discoverGoogle(ctx, client, env["GEMINI_API_KEY"])
+	case TypeOpenAICompatible:
+		extra, _ := p.compatible() //nolint:errcheck // Validate checked it.
+		classes, err = discoverOpenAI(ctx, client, extra.BaseURL, env[extra.APIKeyEnv], false)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("discover %s models: %w", p.Type, err)
+	}
+	slices.SortFunc(classes, func(a, b ModelClass) int { return strings.Compare(a.ID, b.ID) })
+	return slices.CompactFunc(classes, func(a, b ModelClass) bool { return a.ID == b.ID }), nil
+}
+
+// discoverAnthropic pages through GET /v1/models, whose capabilities say which effort levels each model takes. A
+// subscription's OAuth token lists models too, under its beta header.
+func discoverAnthropic(ctx context.Context, client *http.Client, env map[string]string) ([]ModelClass, error) {
+	header := http.Header{"Anthropic-Version": {"2023-06-01"}}
+	switch {
+	case env["ANTHROPIC_API_KEY"] != "":
+		header.Set("X-Api-Key", env["ANTHROPIC_API_KEY"])
+	case env["ANTHROPIC_AUTH_TOKEN"] != "":
+		header.Set("Authorization", "Bearer "+env["ANTHROPIC_AUTH_TOKEN"])
+	case env["CLAUDE_CODE_OAUTH_TOKEN"] != "":
+		header.Set("Authorization", "Bearer "+env["CLAUDE_CODE_OAUTH_TOKEN"])
+		header.Set("Anthropic-Beta", "oauth-2025-04-20")
+	default:
+		return nil, fmt.Errorf("%w: ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or CLAUDE_CODE_OAUTH_TOKEN", ErrMissingKey)
+	}
+	base := strings.TrimRight(cmp.Or(env["ANTHROPIC_BASE_URL"], anthropicURL), "/") + "/v1/models?limit=1000"
+	classes := []ModelClass{}
+	after := ""
+	for range maxPages {
+		var page struct {
+			Data []struct {
+				ID           string `json:"id"`
+				Capabilities struct {
+					Effort map[string]json.RawMessage `json:"effort"`
+				} `json:"capabilities"`
+			} `json:"data"`
+			HasMore bool   `json:"has_more"`
+			LastID  string `json:"last_id"`
+		}
+		pageURL := base
+		if after != "" {
+			pageURL += "&after_id=" + url.QueryEscape(after)
+		}
+		if err := get(ctx, client, pageURL, header, &page); err != nil {
+			return nil, err
+		}
+		for _, m := range page.Data {
+			classes = append(classes, ModelClass{ID: m.ID, Parameters: effortParameter(anthropicEfforts(m.Capabilities.Effort))})
+		}
+		if !page.HasMore || page.LastID == "" {
+			break
+		}
+		after = page.LastID
+	}
+	return classes, nil
+}
+
+// anthropicEfforts are the levels a model's effort capability supports, e.g. {"supported": true, "low": {"supported": true}}.
+func anthropicEfforts(capability map[string]json.RawMessage) []string {
+	supported := func(raw json.RawMessage) bool {
+		var leaf struct {
+			Supported bool `json:"supported"`
+		}
+		return json.Unmarshal(raw, &leaf) == nil && leaf.Supported
+	}
+	var top bool
+	if json.Unmarshal(capability["supported"], &top) != nil || !top {
+		return nil
+	}
+	var levels []string
+	for level, raw := range capability {
+		if level != "supported" && supported(raw) {
+			levels = append(levels, level)
+		}
+	}
+	return sortEfforts(levels)
+}
+
+// discoverOpenAI lists GET {base}/models, which says nothing of reasoning, so its classes take no parameters. OpenAI's own
+// listing drops the models that are not chat models; a compatible server lists what it serves, with or without a key.
+func discoverOpenAI(ctx context.Context, client *http.Client, base, key string, openAI bool) ([]ModelClass, error) {
+	header := http.Header{}
+	if key != "" {
+		header.Set("Authorization", "Bearer "+key)
+	}
+	var list struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := get(ctx, client, strings.TrimRight(base, "/")+"/models", header, &list); err != nil {
+		return nil, err
+	}
+	classes := []ModelClass{}
+	for _, m := range list.Data {
+		if openAI && slices.ContainsFunc(openAISkip, func(s string) bool { return strings.Contains(m.ID, s) }) {
+			continue
+		}
+		classes = append(classes, ModelClass{ID: m.ID, Parameters: []Parameter{}})
+	}
+	return classes, nil
+}
+
+// discoverGoogle pages through the Gemini API's models that generate content; one that thinks takes pi's thinking levels.
+func discoverGoogle(ctx context.Context, client *http.Client, key string) ([]ModelClass, error) {
+	if key == "" {
+		return nil, fmt.Errorf("%w: GEMINI_API_KEY", ErrMissingKey)
+	}
+	header := http.Header{"X-Goog-Api-Key": {key}}
+	classes := []ModelClass{}
+	token := ""
+	for range maxPages {
+		var page struct {
+			Models []struct {
+				Name     string   `json:"name"`
+				Methods  []string `json:"supportedGenerationMethods"`
+				Thinking bool     `json:"thinking"`
+			} `json:"models"`
+			NextPageToken string `json:"nextPageToken"`
+		}
+		pageURL := googleURL + "/models?pageSize=1000"
+		if token != "" {
+			pageURL += "&pageToken=" + url.QueryEscape(token)
+		}
+		if err := get(ctx, client, pageURL, header, &page); err != nil {
+			return nil, err
+		}
+		for _, m := range page.Models {
+			if !slices.Contains(m.Methods, "generateContent") {
+				continue
+			}
+			var levels []string
+			if m.Thinking {
+				levels = googleEfforts
+			}
+			classes = append(classes, ModelClass{ID: strings.TrimPrefix(m.Name, "models/"), Parameters: effortParameter(levels)})
+		}
+		if page.NextPageToken == "" {
+			break
+		}
+		token = page.NextPageToken
+	}
+	return classes, nil
+}
+
+// effortParameter is the parameters of a model taking levels as its effort: none without levels.
+func effortParameter(levels []string) []Parameter {
+	if len(levels) == 0 {
+		return []Parameter{}
+	}
+	return []Parameter{{Name: ParamEffort, Choices: levels, Min: nil, Max: nil}}
+}
+
+// sortEfforts orders levels as efforts does, unknown ones last by name.
+func sortEfforts(levels []string) []string {
+	rank := func(level string) int {
+		if i := slices.Index(efforts, level); i >= 0 {
+			return i
+		}
+		return len(efforts)
+	}
+	slices.SortFunc(levels, func(a, b string) int { return cmp.Or(cmp.Compare(rank(a), rank(b)), strings.Compare(a, b)) })
+	return levels
+}
+
+// get decodes rawURL's JSON body into out. A non-200 status is an error quoting the start of the provider's message.
+func get(ctx context.Context, client *http.Client, rawURL string, header http.Header, out any) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return fmt.Errorf("build GET %s: %w", rawURL, err)
+	}
+	request.Header = header
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("GET %s: %w", rawURL, err)
+	}
+	defer response.Body.Close() //nolint:errcheck // a read-only body.
+	// The caller's webclient caps the body.
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return fmt.Errorf("read GET %s: %w", rawURL, err)
+	}
+	if response.StatusCode != http.StatusOK {
+		message := strings.Join(strings.Fields(string(body)), " ")
+		if len(message) > 300 {
+			message = strings.ToValidUTF8(message[:300], "") + "..."
+		}
+		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+			return fmt.Errorf("GET %s: %w (%s): %s", rawURL, ErrUnauthorized, response.Status, message)
+		}
+		return fmt.Errorf("GET %s: %s: %s", rawURL, response.Status, message)
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		return fmt.Errorf("decode GET %s: %w", rawURL, err)
+	}
+	return nil
+}

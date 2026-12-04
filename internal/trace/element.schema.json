@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/causalens-labs/computronium/trace/element.schema.json",
+  "title": "Trace element",
+  "description": "One thing an agent did in a turn. Only type is required; unknown fields are allowed and ignored. A tool_call is two records with the same tool.id: one when it starts (name, input), one when its result arrives (output, is_error, ended_at).",
+  "type": "object",
+  "required": ["type"],
+  "properties": {
+    "type": {
+      "type": "string",
+      "description": "Unknown types are ignored by consumers.",
+      "examples": ["user_message", "assistant_message", "thinking", "tool_call", "system_message", "usage", "error"]
+    },
+    "at": {"type": "string", "format": "date-time", "description": "When it first appeared in the harness output."},
+    "text": {"type": "string", "description": "A message's text (user_message, assistant_message, thinking, system_message)."},
+    "tool": {
+      "type": "object",
+      "description": "tool_call's call.",
+      "properties": {
+        "id": {"type": "string", "description": "Pairs a call's start record with its result record."},
+        "name": {"type": "string"},
+        "input": {"description": "The call's arguments; when oversized, {\"truncated\": true, \"orig_bytes\": N, \"head\": \"...\", \"tail\": \"...\"} of its JSON text."},
+        "output": {"type": "string", "description": "Set on the result record."},
+        "is_error": {"type": "boolean"},
+        "ended_at": {"type": "string", "format": "date-time", "description": "When the result arrived."}
+      }
+    },
+    "usage": {
+      "type": "object",
+      "description": "usage's token counts for the turn.",
+      "properties": {
+        "input_tokens": {"type": "integer"},
+        "output_tokens": {"type": "integer"},
+        "cost_usd": {"type": "number"}
+      }
+    },
+    "error": {
+      "type": "object",
+      "description": "error's failure.",
+      "properties": {
+        "message": {"type": "string"},
+        "retriable": {"type": "boolean"}
+      }
+    },
+    "truncated": {
+      "type": "object",
+      "description": "Fields the producer shortened, keeping head and tail with a marker between, by their original size in bytes.",
+      "additionalProperties": {"type": "integer"}
+    }
+  }
+}

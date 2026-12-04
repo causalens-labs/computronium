@@ -1,0 +1,4 @@
+{
+  "dependencies": ["platform:node@latest"],
+  "egress_hosts": []
+}

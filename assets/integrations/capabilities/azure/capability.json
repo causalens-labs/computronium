@@ -1,0 +1,12 @@
+{
+  "secrets": [["AZURE_CLIENT_SECRET"]],
+  "egress_hosts": ["login.microsoftonline.com", "management.azure.com", "graph.microsoft.com", "*.core.windows.net", "*.vault.azure.net"],
+  "contexts": [
+    {
+      "slug": "azure",
+      "category": "integrations",
+      "description": "Work with Microsoft Azure: subscriptions, storage, databases and other services",
+      "injection": "Use the Azure CLI (`az`) for this task. No credentials are built in: log in as the service principal of a granted bundle (`compc self` lists them) in a throwaway config dir, login and az commands in one shell: `compc secrets exec BUNDLE -- sh -c 'export AZURE_CONFIG_DIR=$(mktemp -d) AZURE_CORE_COLLECT_TELEMETRY=false; printf %s \"$AZURE_CLIENT_SECRET\" | az login --service-principal --username \"$AZURE_CLIENT_ID\" --password @- --tenant \"$AZURE_TENANT_ID\" -o none && az account set --subscription \"$AZURE_SUBSCRIPTION_ID\" && az ...; rc=$?; rm -rf \"$AZURE_CONFIG_DIR\"; exit $rc'`, never printing the secret. None granted: add its integration from `compc integrations list` with `compc self add-integration SLUG`, else tell the user to create one from the azure template."
+    }
+  ]
+}

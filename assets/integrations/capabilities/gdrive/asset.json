@@ -1,0 +1,1 @@
+{"name": "Google Drive (rclone)", "description": "rclone (pinned .deb, sha256-checked) and gdrive-check, with the gdrive skill: read, or write, one Google Drive folder through a service account secret", "version": "1.76.0"}

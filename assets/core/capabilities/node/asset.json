@@ -1,0 +1,1 @@
+{"name": "Node.js", "description": "Node.js 26 LTS with npm in /usr/local, for the harnesses and the browser; kept when the image has node 26 or newer", "version": "26.13.1"}

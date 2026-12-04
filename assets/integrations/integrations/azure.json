@@ -1,0 +1,48 @@
+{
+  "name": "Azure (az)",
+  "description": "The Azure CLI as a Microsoft Entra service principal with a client secret.",
+  "capabilities": [
+    "platform:azure@latest"
+  ],
+  "secrets": [
+    {
+      "kind": "env",
+      "keys": [
+        "AZURE_CLIENT_SECRET"
+      ],
+      "public_keys": [
+        "AZURE_CLIENT_ID",
+        "AZURE_TENANT_ID",
+        "AZURE_SUBSCRIPTION_ID"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "markdown": "## Create a service principal\n\nAs someone allowed to create app registrations and assign roles on the scope:\n\n```sh\naz login\naz ad sp create-for-rbac --name compc-worker --role ROLE \\\n  --scopes /subscriptions/SUB_ID/resourceGroups/RG --years 1\n```\n\nIt prints `appId`, `password` (shown once) and `tenant`.\n\n- Grant the least role on the narrowest scope: a resource group, not the subscription. E.g. `Reader` to look, `Storage Blob Data Reader` to read blobs. Never `Owner` or `Contributor` on a subscription.\n- Creating app registrations can be off for users (Entra > User settings): then an admin creates it.\n- The secret expires: note the date and rotate with `az ad sp credential reset --id APP_ID --years 1`."
+    },
+    {
+      "key": "AZURE_CLIENT_SECRET",
+      "label": "Client secret",
+      "help": "The password create-for-rbac printed."
+    },
+    {
+      "key": "AZURE_CLIENT_ID",
+      "label": "Client ID",
+      "help": "The appId create-for-rbac printed.",
+      "pattern": "^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$"
+    },
+    {
+      "key": "AZURE_TENANT_ID",
+      "label": "Tenant ID",
+      "help": "The tenant create-for-rbac printed.",
+      "pattern": "^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$"
+    },
+    {
+      "key": "AZURE_SUBSCRIPTION_ID",
+      "label": "Subscription ID",
+      "help": "The default subscription.",
+      "pattern": "^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$"
+    }
+  ]
+}

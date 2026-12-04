@@ -1,0 +1,47 @@
+{
+  "name": "Google Drive folder",
+  "description": "One shared Google Drive folder through rclone, as a service account.",
+  "capabilities": [
+    "platform:gdrive@latest"
+  ],
+  "secrets": [
+    {
+      "kind": "env",
+      "keys": [
+        "RCLONE_DRIVE_SERVICE_ACCOUNT_CREDENTIALS"
+      ],
+      "public_keys": [
+        "RCLONE_DRIVE_ROOT_FOLDER_ID",
+        "RCLONE_DRIVE_SCOPE"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "markdown": "## Create a service account key\n\nOne integration is one service account and one folder. It needs a GCP project and sharing rights on the folder.\n\n```sh\nP=my-gcp-project SA=gdrive-finance\ngcloud services enable drive.googleapis.com --project $P\ngcloud iam service-accounts create $SA --project $P   # no IAM roles: the key can do nothing in GCP\ngcloud iam service-accounts keys create key.json --iam-account $SA@$P.iam.gserviceaccount.com\n```\n\nKey creation refused: the org policy `iam.managed.disableServiceAccountKeyCreation` is on. A policy admin overrides it on that project."
+    },
+    {
+      "markdown": "## Share the folder\n\n- Share the folder with `$SA@$P.iam.gserviceaccount.com`, nothing else: Viewer for read-only, Contributor for writable. The account sees everything shared with it, so use one service account per folder.\n- Writable needs a folder in a shared drive: uploads to a My Drive folder fail with `storageQuotaExceeded`. Share the folder, not the shared drive.\n- Sharing refused as external: Workspace counts service accounts as external. An admin allows external sharing for the owner's org unit or adds a trust rule."
+    },
+    {
+      "key": "RCLONE_DRIVE_SERVICE_ACCOUNT_CREDENTIALS",
+      "label": "Service account key",
+      "help": "The whole content of key.json.",
+      "pattern": "\"type\":\\s*\"service_account\"",
+      "multiline": true
+    },
+    {
+      "key": "RCLONE_DRIVE_ROOT_FOLDER_ID",
+      "label": "Folder ID",
+      "help": "The last part of https://drive.google.com/drive/folders/<ID>.",
+      "pattern": "^[A-Za-z0-9_-]{10,}$"
+    },
+    {
+      "key": "RCLONE_DRIVE_SCOPE",
+      "label": "Scope",
+      "help": "drive.readonly, or drive for a writable folder.",
+      "pattern": "^(drive|drive\\.readonly)$",
+      "default": "drive.readonly"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "secrets": [["GITLAB_TOKEN"]],
+  "egress_hosts": ["gitlab.com", "*"],
+  "contexts": [
+    {
+      "slug": "gitlab",
+      "category": "integrations",
+      "description": "Work with GitLab: repositories, issues, merge requests and pipelines",
+      "injection": "Use the GitLab CLI glab for this task: repos, issues, merge requests, CI/CD pipelines, `glab api`. It authenticates with the GITLAB_TOKEN secret, against GITLAB_HOST when that is set (a self-managed GitLab), else gitlab.com: check `glab auth status`; without it, add its integration from `compc integrations list` with `compc self add-integration SLUG`, else tell the user to create one from the gitlab template. Clone into ~/src or /tmp, never ~/workspace."
+    }
+  ]
+}

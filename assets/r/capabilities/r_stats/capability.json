@@ -1,0 +1,12 @@
+{
+  "dependencies": ["platform:r@latest"],
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "r-regression",
+      "category": "analysis",
+      "description": "Fit regression models and run statistical tests in R",
+      "injection": "Use R for this task: fixest for fixed effects, lme4 for mixed models, sandwich and lmtest for robust errors, marginaleffects to interpret effects, broom and modelsummary for result tables, glmnet for penalized regression."
+    }
+  ]
+}

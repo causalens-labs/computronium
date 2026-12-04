@@ -1,0 +1,11 @@
+{
+  "egress_hosts": ["mise-versions.jdx.dev", "github.com", "api.github.com", "*.githubusercontent.com", "*"],
+  "contexts": [
+    {
+      "slug": "mise",
+      "category": "tools",
+      "description": "Install a code project's developer tools with mise",
+      "injection": "Use mise (/usr/local/bin/mise) for this task: in a repo with a mise.toml, `mise install` brings its tools and `mise run TASK` runs its tasks. Work in ~/src or /tmp. To keep the tools from run to run, install them in setup.sh (the compc skill's self_edit.md, \"Keeping your VM set up\")."
+    }
+  ]
+}

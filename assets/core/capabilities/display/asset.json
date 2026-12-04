@@ -1,0 +1,1 @@
+{"name": "Display (Xvfb, jwm, x11vnc)", "description": "An X server for headed browsers, run as a VM service on DISPLAY=:99: Xvfb with the jwm window manager (one desktop, a panel and a menu with a terminal) and desktop fonts, and x11vnc on 127.0.0.1:5900 for a live view", "version": "1"}

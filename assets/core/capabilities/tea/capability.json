@@ -1,0 +1,11 @@
+{
+  "egress_hosts": ["*"],
+  "contexts": [
+    {
+      "slug": "forgejo",
+      "category": "tools",
+      "description": "Work with Forgejo or Gitea: repositories, issues and pull requests",
+      "injection": "Use tea, the Forgejo/Gitea CLI in /usr/local/bin, for this task: repos, issues, pull requests. Check `tea logins list`; with no login, log in with a token from a granted secret (`compc self` lists them) through `compc secrets exec`, never printing it. None granted: tell the user a developer must grant one."
+    }
+  ]
+}
