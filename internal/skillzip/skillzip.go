@@ -37,16 +37,15 @@ const (
 // SkillMD is the file every skill holds at its root, with YAML frontmatter naming it.
 const SkillMD = "SKILL.md"
 
-// slugPattern is a skill slug: underscore is the only separator, so slugs pass as CLI arguments and map one-to-one onto
-// hyphenated names.
-var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,127}$`)
+// slugPattern is a skill slug; the alphanumeric first character keeps slugs from reading as CLI flags.
+var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,127}$`)
 
 // checkSlug returns why s is not a skill slug, naming it as what, or nil.
 func checkSlug(what, s string) error {
 	if slugPattern.MatchString(s) {
 		return nil
 	}
-	return fmt.Errorf("%s %q: expected string to be lowercase letters, digits and underscores, starting with a letter or digit, at most 128 characters", what, s)
+	return fmt.Errorf("%s %q: expected string to be lowercase letters, digits, underscores and hyphens, starting with a letter or digit, at most 128 characters", what, s)
 }
 
 // modTime is every normalized entry's timestamp, the earliest a zip can hold, so the archive depends only on content.

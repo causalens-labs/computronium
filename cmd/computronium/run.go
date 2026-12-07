@@ -27,13 +27,9 @@ var compcURL = "http://127.0.0.1:" + strconv.Itoa(portCompc)
 // guestGateway is where smolvm's virtio-net guests reach the host's loopback; TSI, its default for --net, has no gateway.
 const guestGateway = "100.96.0.1"
 
-// productionURL is the guide to running Computronium in containers.
-// TODO: the published guide's URL.
-const productionURL = "https://computronium.example/docs/production"
-
-// personalUse says what this launcher is for; it opens every run and the help.
-var personalUse = "Note: this runs Computronium in the foreground, for personal use and trials.\n" +
-	"For production, run it in containers: " + productionURL
+// personalUse says what this launcher is for and where production setup is; it opens every run and the help.
+const personalUse = "Note: this runs Computronium in the foreground, for personal use and trials.\n" +
+	"For production, run it in containers: see ~/computronium/app/compose.yaml."
 
 // childNames are the children's names, as their pid files and logs are named.
 var childNames = []string{"postgres", "satchelfs_service", "sandbox_service", "compc_service"}
@@ -59,6 +55,13 @@ func run(ctx context.Context, dir string) error {
 		return err
 	}
 	defer lockFile.Close() //nolint:errcheck // closing releases the lock; the process exits next.
+	start := startCommand(exe, dir)
+	// Deferred first, so it prints last: after every child has stopped.
+	defer func() {
+		if ctx.Err() != nil {
+			say("\nComputronium stopped. Start it again with:\n  %s", start)
+		}
+	}()
 	say("%s", personalUse)
 	killStale(ctx, runDir, bundle, childNames, defaultTiming.grace)
 	// A warning, not a failure: everything but VMs works without it, and the fix needs a new login.
@@ -125,7 +128,7 @@ func run(ctx context.Context, dir string) error {
 	_ = push(ctx, bundle, tok, setupLog, "capabilities", "capabilities/*", "capabilities", "push", "--platform") //nolint:errcheck // printed on its progress line.
 	_ = push(ctx, bundle, tok, setupLog, "integration templates", "integrations/*.json",                         //nolint:errcheck // printed on its progress line.
 		"integrations", "templates", "push", "--platform")
-	printReady(env[keyListen], dir, secretsPath, first)
+	printReady(env[keyListen], dir, secretsPath, start, first)
 	<-ctx.Done()
 	return nil
 }
@@ -210,7 +213,7 @@ func deleteVMs(ctx context.Context, bundle, home string) {
 }
 
 // printReady says where the UI, logs and CLI credentials are, and after the first run where a model's key and provider go.
-func printReady(listen, dir, secretsPath string, first bool) {
+func printReady(listen, dir, secretsPath, start string, first bool) {
 	urls := []string{compcURL}
 	if listen == "0.0.0.0" {
 		addrs, err := net.InterfaceAddrs()
@@ -220,7 +223,7 @@ func printReady(listen, dir, secretsPath string, first bool) {
 			}
 		}
 	}
-	say("\nComputronium is running; Ctrl-C stops it.")
+	say("\nComputronium is running; Ctrl-C stops it, and %s starts it again.", start)
 	for _, u := range urls {
 		say("  UI    %s", u)
 	}
@@ -229,4 +232,21 @@ func printReady(listen, dir, secretsPath string, first bool) {
 		say("  Add a model provider with its key (%s/develop/models/new) before creating a worker.", compcURL)
 	}
 	say("")
+}
+
+// startCommand is the shell command that starts this install again: this binary, and --dir unless it is the default.
+func startCommand(exe, dir string) string {
+	cmd := shellQuote(exe)
+	if home, err := os.UserHomeDir(); err != nil || dir != filepath.Join(home, "computronium") {
+		cmd += " --dir " + shellQuote(dir)
+	}
+	return cmd
+}
+
+// shellQuote single-quotes s unless it is only characters a shell leaves alone.
+func shellQuote(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+=:@,") == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

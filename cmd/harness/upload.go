@@ -25,12 +25,13 @@ var (
 	drainTimeout   = 15 * time.Second
 )
 
-// uploader posts a turn's assistant text, thinking and finished tool calls to compc's lane run, in order, off the parser's goroutine.
+// uploader posts a turn's assistant text, thinking and tool calls to compc's lane run, in order, off the parser's goroutine. A
+// tool call is posted when it starts and its result added to that element when it ends; one that comes finished is posted once.
 // It is best effort: a failed post is retried, never failing the turn, and what is left when the drain ends is reported.
 type uploader struct {
 	client *compcclient.Client
-	// inputs holds started tool calls' input until their result arrives; only event touches it.
-	inputs map[string]json.RawMessage
+	// started holds started tool calls until their result arrives; only event touches it.
+	started map[string]startedCall
 	// harnessSessionID is the harness's conversation id, once known; only event and sessionID touch it.
 	harnessSessionID string
 	wake             chan struct{}
@@ -44,11 +45,19 @@ type uploader struct {
 	lastErr error
 }
 
-// queued is an element to post with its idempotency key, the same on every retry, and the harness session it came from.
+// queued is an element to post with its idempotency key, the same on every retry, and the harness session it came from; end
+// adds a tool call's result to the element posted under key instead.
 type queued struct {
 	key              string
 	item             harness.Item
 	harnessSessionID string
+	end              bool
+}
+
+// startedCall is a tool call posted at its start: its element's key, and its input, which its result comes without.
+type startedCall struct {
+	key   string
+	input json.RawMessage
 }
 
 // newUploader checks COMPC_URL and COMPC_TOKEN, so a misconfigured run fails before its turn starts.
@@ -61,7 +70,7 @@ func newUploader(cfg config) (*uploader, error) {
 	}
 	client := webclient.New(webclient.WithTimeout(30 * time.Second))
 	return &uploader{
-		client: compcclient.New(client, client, cfg.CompcURL, cfg.CompcToken), inputs: map[string]json.RawMessage{}, harnessSessionID: "",
+		client: compcclient.New(client, client, cfg.CompcURL, cfg.CompcToken), started: map[string]startedCall{}, harnessSessionID: "",
 		wake: make(chan struct{}, 1), ended: make(chan struct{}), done: make(chan struct{}), stop: nil, mu: sync.Mutex{}, queue: nil,
 		dropped: 0, lastErr: nil,
 	}, nil
@@ -73,26 +82,31 @@ func (u *uploader) start(ctx context.Context) {
 	go u.loop(ctx)
 }
 
-// event is harness.Hooks.Events: it queues non-empty assistant text and thinking and each tool call once, when it has finished.
+// event is harness.Hooks.Events: it queues non-empty assistant text and thinking, a tool call when it starts and its result
+// when it ends.
 func (u *uploader) event(item harness.Item) {
+	key, end := uuid.Must(uuid.NewV7()).String(), false
 	switch {
 	case (item.Type == harness.ItemAssistant || item.Type == harness.ItemThinking) && item.Text != "":
 	case item.Type == harness.ItemTool && item.Tool.EndedAt.IsZero():
-		u.inputs[item.Tool.ID] = item.Tool.Input
-		return
+		// A call without an id cannot be matched to its result, which is posted whole.
+		if item.Tool.ID == "" {
+			return
+		}
+		u.started[item.Tool.ID] = startedCall{key: key, input: item.Tool.Input}
 	case item.Type == harness.ItemTool:
 		// A result comes without its input; a call that finished in one event has it.
 		call := *item.Tool
-		if input, ok := u.inputs[call.ID]; ok {
-			call.Input = input
-			delete(u.inputs, call.ID)
+		if s, ok := u.started[call.ID]; ok {
+			call.Input, key, end = s.input, s.key, true
+			delete(u.started, call.ID)
 		}
 		item.Tool = &call
 	default:
 		return
 	}
 	u.mu.Lock()
-	u.queue = append(u.queue, queued{key: uuid.Must(uuid.NewV7()).String(), item: item, harnessSessionID: u.harnessSessionID})
+	u.queue = append(u.queue, queued{key: key, item: item, harnessSessionID: u.harnessSessionID, end: end})
 	u.mu.Unlock()
 	select {
 	case u.wake <- struct{}{}:
@@ -115,7 +129,7 @@ func (u *uploader) wait() error {
 	timer.Stop()
 	u.stop()
 	if n := u.dropped + len(u.queue); n > 0 {
-		return fmt.Errorf("%d elements not uploaded to Computronium: %w", n, u.lastErr)
+		return fmt.Errorf("%d elements or tool results not uploaded to Computronium: %w", n, u.lastErr)
 	}
 	return nil
 }
@@ -186,7 +200,8 @@ func refused(err error) bool {
 
 var errEncode = errors.New("encode element")
 
-// post sends q's item as a lane element, trimmed like a stored trace element: 32 KiB, under compc's 64 KiB, with NULs replaced.
+// post sends q's item as a lane element, or its result to the element posted at its start, trimmed like a stored trace element:
+// 32 KiB with its input, under compc's 64 KiB, with NULs replaced.
 func (u *uploader) post(ctx context.Context, q queued) error {
 	data, err := trace.Marshal(q.item)
 	var e harness.Item
@@ -196,10 +211,15 @@ func (u *uploader) post(ctx context.Context, q queued) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", errEncode, err)
 	}
+	if q.end {
+		return u.client.EndLaneToolCall(ctx, q.key, compcclient.EndLaneToolCallJSONRequestBody{Output: e.Tool.Output, IsError: &e.Tool.IsError})
+	}
 	element := compcclient.AddLaneElementJSONRequestBody{"type": "text", "text": e.Text}
 	switch {
 	case e.Type == harness.ItemThinking:
 		element["type"] = "thinking"
+	case e.Tool != nil && e.Tool.EndedAt.IsZero():
+		element = compcclient.AddLaneElementJSONRequestBody{"type": "tool_call", "name": e.Tool.Name, "input": e.Tool.Input}
 	case e.Tool != nil:
 		element = compcclient.AddLaneElementJSONRequestBody{
 			"type": "tool_call", "name": e.Tool.Name, "input": e.Tool.Input, "output": e.Tool.Output, "is_error": e.Tool.IsError,

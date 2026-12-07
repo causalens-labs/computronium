@@ -1,70 +1,10 @@
 # Connectors
 
 A connector turns external events, e.g. a webhook from Forgejo or an alerting system, into events on a worker's lanes.
-Connectors are inbound only: a worker answers with its own tools (a CLI or MCP server with a sandbox credential), where
-the event's facts say. A connector has two halves:
 
-- An **inbound connector** is the tenant's intake for one source. It is registered at the provider once.
-- A **worker connector** is an entry in a worker's `worker.yaml`. It subscribes to an inbound connector with its own rules.
+## Handling an event
 
-## Inbound connectors
-
-An integration owns each one ([integrations.md](integrations.md)), with the secret holding its `SIGNING_SECRET`:
-Computronium reads it, the sandbox never does. The `forgejo_webhooks` template creates both, `--generate` filling the
-signing secret. Every member reads them, including the URL, but not the secret. Only developers see their subscribers
-and `deliveries`.
-
-```
-compc integrations create forgejo_org --template forgejo_webhooks --generate
-compc inbound get forgejo_org           # its URL, to register at the source
-compc inbound list|deliveries SLUG
-```
-
-Its type is `webhook` or `forgejo`. A webhook's `in` says how a delivery reads into text and facts: a custom
-integration (`compc integrations create SLUG --file body.json`) sets it. An inbound connector is immutable: to read
-deliveries differently, create a new integration, move the workers to it and delete the old one. Rotating the signing
-secret's value needs no change. A tenant has at most 100, each with at most 50 subscribers.
-
-A source posts to `POST /api/inbound/{id}` on compc. There is no token: the request is authentic when its body's
-HMAC-SHA256, keyed by its secret's `SIGNING_SECRET`, equals the signature header. An unknown or deleted inbound
-connector and a bad signature are the same 401; a client with many 401s gets 429 for a while. A body is at most 1 MiB.
-Computronium verifies and dedupes a delivery once, then applies the rules of every subscribed worker, so it can land on
-several workers' lanes.
-
-## Worker connectors
-
-They live in `worker.yaml`'s `connectors`, so they are pushed and approved with the revision. Any change to them needs a
-developer's approval, even on a `self_modifying` worker.
-
-```yaml
-connectors:
-  - inbound: alerts               # an inbound connector's slug; unique per worker
-    bot: ...                      # forgejo only, see below
-    rules: ...                    # where its events go
-```
-
-The inbound connector must be owned by one of the worker's `integrations`. A revision naming a deleted one can't be approved. A worker connector
-queues at most 60 events a minute. `compc connectors list` shows a worker's subscriptions.
-
-## From a delivery to a lane
-
-A delivery goes through two stages. Its type reads it into **text** (what the worker reads), **facts** (named strings
-the rules match on) and a **delivery id** (which dedupes a provider's redeliveries). Then the first rule whose `match`
-fits the facts routes it.
-
-Each rule has a `match` and then either a lane or a drop:
-
-- `match`: fact name to a value or a list of values. `{severity: critical}` matches when the fact `severity` is
-  `critical`, `{action: [opened, synchronized]}` when it is either, `{}` always. Values compare as strings, so
-  `{draft: true}` and `{number: 472}` need no quotes. A missing fact is the same as an empty one.
-- `routing_key`: the lane, with `{fact}` placeholders, e.g. `pr_{repo}_{number}`. It is slugified: lowercased, each run
-  of other characters becomes `_`, cut to 64 characters, so `pr_acme/app_472` is lane `pr_acme_app_472`. A key
-  starting `thread_` is refused, since those are the board's lanes.
-- `wake`: `all` (default) starts a run; `never` queues the event as context for the lane's next run.
-- `drop: true` drops the event instead.
-
-An event no rule matches is dropped. A lane a connector creates has no thread, so its text output goes nowhere: act with
-commands. The event is a `<connector>` item in the lane's transcript, its facts in the tag:
+The event is a `<connector>` item in the lane's transcript, its facts in the tag:
 
 ```
 <connector n="4" name="forgejo" facts="action=synchronized event=pull_request_sync number=472 repo=acme/app sender=alice" at="10:02">
@@ -72,38 +12,12 @@ alice pull_request_sync synchronized: acme/app#472 Fix the cache https://forgejo
 </connector>
 ```
 
-## type: webhook
+A lane a connector creates has no thread, so its text output goes nowhere: act with commands, with your own tools (a
+CLI or MCP server with a sandbox credential), where the event's facts say. Connectors are inbound only.
 
-Any source that signs its body with a hex HMAC-SHA256. Its `in` says where things are (as YAML here):
+### Forgejo events
 
-```yaml
-signature_header: X-Signature           # holds the hex signature, optionally prefixed sha256=
-delivery_id: "{/id}"                    # empty: no dedupe
-text: "{/service} {/severity}: {/message}"
-facts:
-  service: "{/service}"
-  region: "{/labels/region}"
-  source: "{header:X-Source}"
-```
-
-`{/a/b}` is a [JSON pointer](https://www.rfc-editor.org/rfc/rfc6901) into the body: `{/labels/region}` is the
-`region` key of the `labels` object, `{/hosts/0}` the first item of the `hosts` array. `{header:Name}` is a request
-header. Everything renders as a string: a number as written in the body, `true`/`false`, `null` or missing as empty, an
-object or array as compact JSON. Text around placeholders stays, e.g. `"{/service} is down"`.
-
-## type: forgejo
-
-A Forgejo webhook needs no `in`: Computronium knows Forgejo's payloads. It checks `X-Forgejo-Signature` and dedupes on
-`X-Forgejo-Delivery`.
-
-**In Forgejo**, on the repo or org: Settings › Webhooks › Add webhook › Forgejo.
-
-- **Target URL** is the inbound connector's URL, from `compc inbound get`.
-- **HTTP method** is POST and **content type** is `application/json`.
-- **Secret** is its secret's `SIGNING_SECRET` value.
-- **Trigger on** the events the rules want. An org webhook serves every repo of the org.
-
-**Facts.** Every fact is a string, and a fact the event lacks is empty:
+Every fact is a string, and a fact the event lacks is empty:
 
 | Fact | Value | From |
 |---|---|---|
@@ -128,10 +42,108 @@ Common `event` values:
 **Text.** One line says who did what where: `sender event action: repo#number title url`. After a blank line comes
 the comment, the review, the body of an opened PR or issue, or a push's head commit message.
 
-**`bot`** is optional, on the worker connector: the Forgejo login the worker itself acts as, i.e. the user of the Forgejo token in its sandbox
-credential. Computronium learns it only from this field. An event whose `/sender/login` equals it, ignoring case, is dropped
-(reason `the bot's own event`), so the worker's own comments don't wake it. CI runs have no sender, so a run the bot
-triggered still reaches its PR's lane. A rule `{match: {sender: reviewer-bot}, drop: true}` does the same.
+## Configuring connectors
+
+A connector has two halves:
+
+- An **inbound connector** is the tenant's intake for one source. It is registered at the provider once.
+- A **worker connector** is an entry in a worker's `worker.yaml`. It subscribes to an inbound connector with its own
+  rules.
+
+### Inbound connectors
+
+An integration owns each one ([integrations.md](integrations.md)), with the secret holding its `SIGNING_SECRET`:
+Computronium reads it, the sandbox never does. The `forgejo_webhooks` template creates both, `--generate` filling the
+signing secret. Every member reads them, including the URL, but not the secret. Only developers see their subscribers
+and `deliveries`.
+
+```
+compc integrations create forgejo_org --template forgejo_webhooks --generate
+compc inbound get forgejo_org           # its URL, to register at the source
+compc inbound list|deliveries SLUG
+```
+
+Its type is `webhook` or `forgejo`. A webhook's `in` says how a delivery reads into text and facts: a custom
+integration (`compc integrations create SLUG --file body.json`) sets it. An inbound connector is immutable: to read
+deliveries differently, create a new integration, move the workers to it and delete the old one. Rotating the signing
+secret's value needs no change. A tenant has at most 100, each with at most 50 subscribers.
+
+A source posts to `POST /api/inbound/{id}` on compc. There is no token: the request is authentic when its body's
+HMAC-SHA256, keyed by its secret's `SIGNING_SECRET`, equals the signature header. An unknown or deleted inbound
+connector and a bad signature are the same 401; a client with many 401s gets 429 for a while. A body is at most 1 MiB.
+Computronium verifies and dedupes a delivery once, then applies the rules of every subscribed worker, so it can land on
+several workers' lanes.
+
+### Worker connectors
+
+They live in `worker.yaml`'s `connectors`, so they are pushed and approved with the revision. Any change to them needs a
+developer's approval, even on a `self_modifying` worker.
+
+```yaml
+connectors:
+  - inbound: alerts               # an inbound connector's slug; unique per worker
+    bot: ...                      # forgejo only, see below
+    rules: ...                    # where its events go
+```
+
+The inbound connector must be owned by one of the worker's `integrations`. A revision naming a deleted one can't be
+approved. A worker connector queues at most 60 events a minute. `compc connectors list` shows a worker's subscriptions.
+
+### From a delivery to a lane
+
+A delivery goes through two stages. Its type reads it into **text** (what the worker reads), **facts** (named strings
+the rules match on) and a **delivery id** (which dedupes a provider's redeliveries). Then the first rule whose `match`
+fits the facts routes it.
+
+Each rule has a `match` and then either a lane or a drop:
+
+- `match`: fact name to a value or a list of values. `{severity: critical}` matches when the fact `severity` is
+  `critical`, `{action: [opened, synchronized]}` when it is either, `{}` always. Values compare as strings, so
+  `{draft: true}` and `{number: 472}` need no quotes. A missing fact is the same as an empty one.
+- `routing_key`: the lane, with `{fact}` placeholders, e.g. `pr_{repo}_{number}`. It is slugified: lowercased, each run
+  of other characters becomes `_`, cut to 64 characters, so `pr_acme/app_472` is lane `pr_acme_app_472`. A key
+  starting `thread_` is refused, since those are the board's lanes.
+- `wake`: `all` (default) starts a run; `never` queues the event as context for the lane's next run.
+- `drop: true` drops the event instead.
+
+An event no rule matches is dropped.
+
+### type: webhook
+
+Any source that signs its body with a hex HMAC-SHA256. Its `in` says where things are (as YAML here):
+
+```yaml
+signature_header: X-Signature           # holds the hex signature, optionally prefixed sha256=
+delivery_id: "{/id}"                    # empty: no dedupe
+text: "{/service} {/severity}: {/message}"
+facts:
+  service: "{/service}"
+  region: "{/labels/region}"
+  source: "{header:X-Source}"
+```
+
+`{/a/b}` is a [JSON pointer](https://www.rfc-editor.org/rfc/rfc6901) into the body: `{/labels/region}` is the
+`region` key of the `labels` object, `{/hosts/0}` the first item of the `hosts` array. `{header:Name}` is a request
+header. Everything renders as a string: a number as written in the body, `true`/`false`, `null` or missing as empty, an
+object or array as compact JSON. Text around placeholders stays, e.g. `"{/service} is down"`.
+
+### type: forgejo
+
+A Forgejo webhook needs no `in`: Computronium knows Forgejo's payloads. It checks `X-Forgejo-Signature` and dedupes on
+`X-Forgejo-Delivery`. Its facts, text and `event` values: [Forgejo events](#forgejo-events).
+
+**In Forgejo**, on the repo or org: Settings › Webhooks › Add webhook › Forgejo.
+
+- **Target URL** is the inbound connector's URL, from `compc inbound get`.
+- **HTTP method** is POST and **content type** is `application/json`.
+- **Secret** is its secret's `SIGNING_SECRET` value.
+- **Trigger on** the events the rules want. An org webhook serves every repo of the org.
+
+**`bot`** is optional, on the worker connector: the Forgejo login the worker itself acts as, i.e. the user of the
+Forgejo token in its sandbox credential. Computronium learns it only from this field. An event whose `/sender/login`
+equals it, ignoring case, is dropped (reason `the bot's own event`), so the worker's own comments don't wake it. CI runs
+have no sender, so a run the bot triggered still reaches its PR's lane. A rule `{match: {sender: reviewer-bot}, drop:
+true}` does the same.
 
 A reviewer, woken on PR changes and given the discussion as context:
 
@@ -156,11 +168,11 @@ connectors:
 The worker reviews and comments with `tea` or a Forgejo MCP server, with a Forgejo token in a credential for the
 Forgejo host: add it to the same integration (a custom one) or another.
 
-## When nothing happens
+### When nothing happens
 
 `compc inbound deliveries SLUG` lists what an inbound connector received, newest first, with each worker's outcome.
 `compc connectors deliveries INBOUND [--worker W]` and the worker page's Configuration tab show one worker's. Each
 delivery is `queued` with its lane, or `dropped` with why: the type's reason (`the bot's own event`), `no rule
 matches`, `a rule drops it: match {...}`, a routing key error, or `over 60 events a minute`. One no worker's rules match
-is listed once on the inbound connector. Nothing listed means Computronium never accepted it. Check the source's own delivery
-log: a 401 is a wrong URL or secret.
+is listed once on the inbound connector. Nothing listed means Computronium never accepted it. Check the source's own
+delivery log: a 401 is a wrong URL or secret.

@@ -1,6 +1,6 @@
 ---
 name: compc
-description: More of the compc CLI, Computronium's command line. The system prompt has the everyday commands; this skill covers the rest, and how developers run workers and the platform.
+description: More of the compc CLI, Computronium's command line. The system prompt has the everyday commands; this skill covers the rest (other lanes, changing yourself, keeping a repo across runs, connector events, integrations), and how developers run workers and the platform.
 ---
 
 # compc
@@ -9,26 +9,23 @@ description: More of the compc CLI, Computronium's command line. The system prom
 below is exact: run it once, its output confirms it, then tell the user in one sentence what you did. Don't run
 `--help`, list or re-check. Times are UTC; the transcript's `now` is the current time.
 
-## Files
+## Which page
 
-`/tmp` is scratch: the lane's next run may find it, but must not count on it. `~/workspace` is this lane's, kept across its runs: on a
-thread they are the thread's files, which members see and upload to, each upload an `<upload>` in the transcript.
-`~/shared` is every lane's, kept across runs: what other lanes reuse. They are separate mounts, so links between them
-fail: `cp` instead.
+This page covers threads, other lanes, other boards, reminders, memory and the easy changes to yourself. For the rest,
+read the one page the task needs:
 
-Both are slow network mounts, each write a version: keep them for files to keep or share. They refuse `.git`,
-`node_modules`, `.venv` and `__pycache__` ("Permission denied") and hold at most 10,000 files and dirs each ("No space
-left on device"); `/run/compc-mounts/artifacts.log` and `shared.log` say why a write failed. Members see only files in
-`~/workspace`, and only `~/workspace` and `~/shared` survive a VM refresh: put files you share in the thread in `~/workspace` (not ones delivered elsewhere, like a pushed repo or an email). Clone
-repos, build and install dependencies in `~/src` or `/tmp`, on the VM's fast disk; `setup.sh` redoes it each run. A repo already in `~/workspace`: `cp -r` it to `~/src`, then `rm -rf` the original
-(deleting still works).
-
-```
-compc threads files 3                                     # thread #3's files: its lane's ~/workspace and uploads
-compc threads read 3 report.md > report.md                # copy one into this lane
-compc threads upload 3 ~/workspace/data.csv               # hand a file to thread #3's lane, as ~/workspace/data.csv
-compc threads read 3 haiku.md --worker poet > haiku.md    # a file of another worker's thread
-```
+| Task | Page |
+|---|---|
+| Keep a repo, tools or dependencies from run to run (`setup.sh`, caches); where files live; kept VMs; services | [vm.md](vm.md) |
+| Change yourself beyond the commands below: prompts, `sop.env`, `worker.yaml`, approval, personas, a skill you learn | [self_edit.md](self_edit.md) |
+| A service needing credentials (GitHub, a mailbox, Linear); a missing secret key; secrets | [integrations.md](integrations.md) |
+| A model's key, endpoint or gateway; a model failing to authenticate; model providers | [models.md](models.md) |
+| A `<connector>` event in your lane; subscribing workers to webhooks and Forgejo hooks | [connectors.md](connectors.md) |
+| An MCP server failing with "a developer must reconnect it"; OAuth MCP connections | [mcp_connections.md](mcp_connections.md) |
+| Create, talk to, debug or change another worker | [workers.md](workers.md) |
+| Write a capability (install, skill, services) or your own version of one | [capabilities.md](capabilities.md) |
+| Write a SOP: the lane run, `run.sh` | [sop.md](sop.md) |
+| Set up a platform: nodes, templates, defaults, tenants, users | [platform.md](platform.md) |
 
 ## Threads
 
@@ -39,8 +36,27 @@ compc threads create "Title" "First message"        # a new thread on your board
 compc threads rename "Q3 churn report"              # name this lane's thread; --thread 3 names thread #3
 compc threads post 3 "Text"                         # post on ANOTHER thread; never to reply on your own
 compc lanes list                                    # all your lanes, when <lanes> says "+N more"
-compc lanes transcript thread_3 --limit 20          # what another lane did
 compc lanes send thread_3 --text "Text"             # wake another lane of yours with a message; rarely needed
+```
+
+A thread's files are its lane's `~/workspace` and the uploads members made, each upload an `<upload>` in the transcript:
+
+```
+compc threads files 3                                     # thread #3's files: its lane's ~/workspace and uploads
+compc threads read 3 report.md > report.md                # copy one into this lane
+compc threads upload 3 ~/workspace/data.csv               # hand a file to thread #3's lane, as ~/workspace/data.csv
+compc threads read 3 haiku.md --worker poet > haiku.md    # a file of another worker's thread
+```
+
+## Reading another lane
+
+Read its conversation first; reach for its tool calls only when you need one, by its `n`:
+
+```
+compc lanes transcript thread_3 --no-tools          # messages, reminders and uploads; --limit counts only those
+compc lanes transcript thread_3 --limit 20          # with each tool call on one line: n, tool, input's first 100 characters, output size
+compc lanes trace thread_3 --grep "gh release"      # the n of each row whose text, tool inputs and outputs included, holds every word
+compc lanes tool thread_3 72                        # tool call 72: input and output as plain text, output cut to 4 KB
 ```
 
 ## Searching your lanes
@@ -53,24 +69,19 @@ compc lanes search '"deploy key" OR vault -draft'    # a phrase, either side, le
 compc lanes search "deploy key" --offset 10          # the next page, as its last line says
 ```
 
-Hits are messages people and lanes sent, connector events and text you wrote, not tool calls or reminders. Each hit is about 100
-characters around its match; its `read` command shows the conversation around it, and the `hint` on `<search>` prints
-a hit's whole text. A hit marked `live="working"` or `live="queued"` is not handled yet: its lane's run is on it, or
-none has read it.
-
-## Connector events
-
-A `<connector name facts>` item is an external event, e.g. a webhook, that a connector of yours received. Its lane has
-no thread: answer with your own tools (a CLI or MCP server), where its facts say, e.g. `repo` and `number`. Facts and
-rules: `/usr/share/compc/skills/compc/connectors.md`.
+Hits are messages people and lanes sent, connector events and text you wrote, not tool calls or reminders. Each hit is
+about 100 characters around its match; its `read` command shows the conversation around it, and the `hint` on
+`<search>` prints a hit's whole text. A hit marked `live="working"` or `live="queued"` is not handled yet: its lane's
+run is on it, or none has read it.
 
 ## Other boards
 
 `compc delegates` lists the workers you may use (your prompt's `<delegates>`). `compc delegate SLUG 'TITLE' 'TASK'`
 starts a thread on one's board and subscribes this lane to it, so their answers wake you here; it is `compc threads
-create TITLE TASK --worker SLUG`. An answer over 2 KiB arrives as its head; its `<elided hint>` prints it whole.
-Add `--worker SLUG` to any threads command to use another worker's board. A worker missing from `compc delegates` (`worker not found`) needs a developer to set its access to everyone or grant you
-(`compc workers grant SLUG --worker YOU`): tell the user.
+create TITLE TASK --worker SLUG`. An answer over 2 KiB arrives as its head; its `<elided hint>` prints it whole. Add
+`--worker SLUG` to any threads command to use another worker's board. A worker missing from `compc delegates` (`worker
+not found`) needs a developer to set its access to everyone or grant you (`compc workers grant SLUG --worker YOU`):
+tell the user.
 
 ```
 compc delegate reviewer "Review PR 431" "Please review it."   # prints its number
@@ -82,25 +93,36 @@ compc threads unsubscribe 3 --worker reviewer
 compc threads cancel 4 --worker reviewer             # stop its run on thread 4, dropping posts it has not read
 ```
 
+## Reminders
+
+A reminder queues its text as an event on a lane: once (`--in 2h`, `--at RFC3339`) or on a cron at least 2 minutes
+apart (`--cron`, `--timezone`, `--max-repeats N`). `--lane` defaults to this lane; `--lane thread_new` starts a new
+thread on your board each fire, titled by its text and fire time, whose lane answers there.
+
+```
+compc reminders list                                  # slug, schedule, lane, next fire
+compc reminders get standup                           # one with its whole text
+compc reminders update standup --cron "30 9 * * 1-5"  # only the fields you pass; a schedule change recomputes the next fire
+compc reminders fire standup                          # queue its event now; its schedule stays
+compc reminders delete standup
+```
+
+Reminders in your `worker.yaml` (`from_sop`) are synced when a revision becomes current: a runtime edit of one lasts
+until a revision changes it. Ones made with `compc reminders create` are never touched by revisions. A done reminder
+stays listed, without a next fire, until deleted.
+
 ## Memory
 
 Your memory bank is a map of post-its, not a store: an entry points to where things are (`~/shared/reports/q3.csv`,
 `thread 3: report.md`, lane keys) or states one fact. Content bigger than an entry goes in a file in `~/shared` or
-`~/workspace`, with an entry pointing to it. Your prompt shows the stores your SOP renders, usually all; a store it only lists
-you read with `compc memory show STORE`, and add, edit and rm print the store as it now is. A full store you trim: only a
-developer raises its limits. A developer may add a store for you, with guidance
-saying what belongs; when a kind of fact has no fitting store, create one:
+`~/workspace`, with an entry pointing to it. Your prompt shows the stores your SOP renders, usually all; a store it only
+lists you read with `compc memory show STORE`, and add, edit and rm print the store as it now is. A full store you trim:
+only a developer raises its limits. A developer may add a store for you, with guidance saying what belongs; when a kind
+of fact has no fitting store, create one:
 
 ```
 compc memory stores                                                      # every store: guidance, use, no entries
 compc memory stores create people --guidance "Who is who: roles, preferences."
-```
-
-## SOP files
-
-```
-compc sop list                                      # your SOP's static files
-compc sop cat PATH                                  # print one
 ```
 
 ## Changing yourself
@@ -108,50 +130,28 @@ compc sop cat PATH                                  # print one
 `compc self` prints what you are and the commands that change it. The easy cases:
 
 ```
-compc self set-model platform:gemini/gemini-3.8-flash --param effort=high   # your model: PROVIDER/CLASS and its params
+compc self set-model platform:gemini/gemini-3.8-flash --param effort=high   # add a model as default: PROVIDER/CLASS, params; --no-default
+compc self default-model gemini-3-8-flash-high  # the model lanes run unless their env picks another; remove-model KEY drops one
 compc models providers list               # the providers models come from; compc models classes list PROVIDER their models
-compc integrations list                   # your tenant's services: capabilities with their credentials, and whether ready
-compc self add-integration github         # all its pieces at once; integrations.md says when
-compc capabilities search python          # the capabilities add-capability takes, best match first
 compc self add-capability py_data         # @latest by default; adds what it depends on
 compc self remove-capability py_data      # drops it; what it brought stays
+compc self add-integration github         # a service: its capabilities and secrets (integrations.md)
+compc self remove-integration github      # drops it and what no other integration of yours brings
 compc self set-size --memory-mib 4096     # cpu, memory or disk; only the flags you pass change
-compc self edit                           # your files into ~/proposal, to edit prompts, run.sh, setup.sh or worker.yaml
+compc self abandon                        # drop your open proposal
+compc self edit                           # your files into ~/proposal: prompts, setup.sh, sop.env, worker.yaml, skills
 compc self diff                           # what your edits in ~/proposal change
-compc self push                           # propose ~/proposal after editing; prints what changed
+compc self push                           # propose ~/proposal; prints what changed
+compc sop list                            # your SOP's files as they are; compc sop cat PATH prints one
 ```
 
-A service needing credentials (GitHub, a mailbox, Linear) comes as an integration: add one `compc integrations list`
-shows, else find its template (`compc integrations templates search WORDS`) and tell the user "New integration, pick
-NAME" in Computronium (Develop, Integrations). Never ask for a value in the thread:
-`/usr/share/compc/skills/compc/integrations.md`. A model's key, endpoint or gateway, or a model failing to
-authenticate: `/usr/share/compc/skills/compc/models.md`.
-An `ssh_key` secret granted to you signs for your runs through `SSH_AUTH_SOCK` (`ssh-add -l` lists them).
+Need a tool (mise, node, gh, ...)? `compc capabilities search TOOL` finds a capability with it: add that rather than
+installing it yourself. Never ask for a secret's value in the thread. Keep one request's changes in one proposal: the
+commands above first, then one `compc self edit` and `compc self push`. Asked to remember a procedure as a skill, or
+to change prompts, `sop.env` or `worker.yaml`: [self_edit.md](self_edit.md) first.
 
-Keep one request's changes in one proposal: the commands above first, then one `compc self edit` and `compc self push`.
-Need a tool (mise, node, gh, ...)? Find a capability with it, `compc capabilities search TOOL`, before installing it
-yourself. Search rather than list them all.
-
-In `~/proposal`, `prompts/system_PERSONA.md` is your system prompt, `prompts/message_PERSONA.md` each run's message
-and `prompts/resume_PERSONA.md` the message of a run resuming its session, for the lane's persona (`PERSONA` in
-`sop.env`, `default` unless the thread picks another); `{{sh: CMD}}` in them becomes CMD's output at each run. Asked
-to remember a procedure as a skill: `skills/NAME/SKILL.md` there, as `self_edit.md`'s "Skills you learn" says.
-
-Each change ends with `revision N is current` (done, from your next run on) or `revision N proposed: REASON`. Your reply
-is one line: what changed, N and which, e.g. "Effort is now high: revision 4, current from my next run" or "Added
-py_data: revision 4, waiting for a developer to approve it". For anything else, read
-`/usr/share/compc/skills/compc/self_edit.md`; to keep repos and dependencies from run to run, its "Keeping your VM set up".
-
-## Running workers and the platform
-
-Only when the task is to manage other workers or the platform, as a developer or platform admin, never to change
-yourself. Read the one page it needs:
-
-- `/usr/share/compc/skills/compc/workers.md`: create a worker, talk to it, see what it does, change it.
-- `/usr/share/compc/skills/compc/sop.md`: write a SOP.
-- `/usr/share/compc/skills/compc/capabilities.md`: write a capability: install, skill, background services.
-- `/usr/share/compc/skills/compc/connectors.md`: subscribe workers' lanes to the tenant's webhooks and Forgejo hooks.
-- `/usr/share/compc/skills/compc/mcp_connections.md`: remote MCP servers that use OAuth: connecting, expiry.
-- `/usr/share/compc/skills/compc/integrations.md`: create integrations from templates, which own every secret, MCP connection and inbound connector.
-- `/usr/share/compc/skills/compc/platform.md`: set up a platform: nodes, capabilities, integration templates, defaults, tenants and users.
-- `/usr/share/compc/skills/compc/models.md`: add model providers with their keys and model classes; harness auth.
+Each change ends with `revision N is current` (done, from your next run on), `revision N proposed: REASON` (waiting,
+whole: every change in it applies only once a developer approves it) or `nothing changed` (you already had it). Your
+reply is one line: what changed, N and which, e.g. "Effort is now high: revision 4, current from my next run" or "Added
+py_data: revision 4, waiting for a developer to approve it". Details, approval and failed builds:
+[self_edit.md](self_edit.md).

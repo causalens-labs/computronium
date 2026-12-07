@@ -169,6 +169,7 @@ output-options:
     - get-lane
     - update-lane
     - list-lane-trace
+    - grep-lane-trace
     - get-lane-transcript
     - list-lane-queue
     - list-lane-runs
@@ -178,7 +179,9 @@ output-options:
     - count-lane-queue
     - consume-lane-updates
     - add-lane-element
+    - end-lane-tool-call
     - checkpoint-lane
+    - lane-run-setup
     - list-reminders
     - create-reminder
     - get-reminder

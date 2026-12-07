@@ -57,15 +57,29 @@ func (c *Client) ListLaneTrace(ctx context.Context, tenant, worker, lane string,
 	return call[OffsetPageLaneTraceItem](ctx, c, http.MethodGet, lanePath(tenant, worker, lane, "trace")+offsetQuery(limit, offset, q), nil)
 }
 
-// GetLaneTranscript returns a lane's newest limit trace rows before position before (0 for none) as the conversation its
-// worker reads, only the live run's working rows when newOnly.
-func (c *Client) GetLaneTranscript(ctx context.Context, tenant, worker, lane string, limit, before int, newOnly bool) (LaneTranscript, error) {
-	q := url.Values{"limit": {strconv.Itoa(limit)}}
-	if newOnly {
+// GrepLaneTrace returns the positions of a lane's trace and working rows whose text holds every word, oldest first.
+func (c *Client) GrepLaneTrace(ctx context.Context, tenant, worker, lane, words string) (LaneGrep, error) {
+	return call[LaneGrep](ctx, c, http.MethodGet, lanePath(tenant, worker, lane, "trace-grep")+"?"+url.Values{"q": {words}}.Encode(), nil)
+}
+
+// TranscriptQuery picks a transcript's rows: the newest Limit before position Before (0 for none), only the live run's
+// working rows when New, no tool calls or thinking when NoTools.
+type TranscriptQuery struct {
+	Limit, Before int
+	New, NoTools  bool
+}
+
+// GetLaneTranscript returns a lane's trace rows tq picks as the conversation its worker reads.
+func (c *Client) GetLaneTranscript(ctx context.Context, tenant, worker, lane string, tq TranscriptQuery) (LaneTranscript, error) {
+	q := url.Values{"limit": {strconv.Itoa(tq.Limit)}}
+	if tq.New {
 		q.Set("new", "true")
 	}
-	if before > 0 {
-		q.Set("before", strconv.Itoa(before))
+	if tq.NoTools {
+		q.Set("no_tools", "true")
+	}
+	if tq.Before > 0 {
+		q.Set("before", strconv.Itoa(tq.Before))
 	}
 	return call[LaneTranscript](ctx, c, http.MethodGet, lanePath(tenant, worker, lane, "transcript")+"?"+q.Encode(), nil)
 }
@@ -96,6 +110,11 @@ func (c *Client) HoldLane(ctx context.Context, tenant, worker, lane string, minu
 	return call[LaneDetail](ctx, c, http.MethodPost, lanePath(tenant, worker, lane, "hold")+"?"+q, nil)
 }
 
+// ResetLaneVM deletes the VM a lane's runs keep, so its next run boots a new one; refused while a run is live.
+func (c *Client) ResetLaneVM(ctx context.Context, tenant, worker, lane string) error {
+	return c.do(ctx, http.MethodDelete, lanePath(tenant, worker, lane, "vm"), nil, nil)
+}
+
 // NextLaneEvent consumes the lane's oldest queued event into the worker token's lane run; Event is nil when the queue is empty.
 func (c *Client) NextLaneEvent(ctx context.Context) (LaneNext, error) {
 	return call[LaneNext](ctx, c, http.MethodPost, apiPath("lane-run", "next"), nil)
@@ -123,9 +142,19 @@ func (c *Client) AddLaneElement(ctx context.Context, key string, element AddLane
 	return out, err
 }
 
+// EndLaneToolCall adds the result to the tool_call element id the worker token's lane has without output, once.
+func (c *Client) EndLaneToolCall(ctx context.Context, id string, result EndLaneToolCallJSONRequestBody) error {
+	return c.do(ctx, http.MethodPatch, apiPath("lane-run", "elements", id), result, nil)
+}
+
 // CheckpointLane commits the worker token's run's working rows to its lane's trace.
 func (c *Client) CheckpointLane(ctx context.Context) error {
 	return c.do(ctx, http.MethodPost, apiPath("lane-run", "checkpoint"), nil, nil)
+}
+
+// ReportLaneRunSetup marks in the worker token's lane trace that compc sop setup ended with setup.
+func (c *Client) ReportLaneRunSetup(ctx context.Context, setup LaneRunSetup) error {
+	return c.do(ctx, http.MethodPost, apiPath("lane-run", "setup"), setup, nil)
 }
 
 // MintLaneMounts creates the worker token's run's buckets and mints a satchelfs token for each of its mounts.

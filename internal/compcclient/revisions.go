@@ -24,13 +24,19 @@ func (c *Client) GetRevision(ctx context.Context, tenant, worker, revision strin
 	return call[RawRevision](ctx, c, http.MethodGet, apiPath("tenants", tenant, "workers", worker, "revisions", revision), nil)
 }
 
-// ForkRevision proposes a copy of revision from (nil: current) or, when config is set, config, with model set when not nil.
-func (c *Client) ForkRevision(ctx context.Context, tenant, worker string, from *int32, config json.RawMessage, model *WorkerModel) (WorkerRevision, error) {
+// ModelPicks are a fork's model changes: a model added and made the default unless DefaultModel names another key.
+type ModelPicks struct {
+	Model        *WorkerModel `json:"model,omitempty"`
+	DefaultModel string       `json:"default_model,omitempty"`
+}
+
+// ForkRevision proposes a copy of revision from (nil: current) or, when config is set, config, with picks applied when not nil.
+func (c *Client) ForkRevision(ctx context.Context, tenant, worker string, from *int32, config json.RawMessage, picks *ModelPicks) (WorkerRevision, error) {
 	body := struct {
 		From   *int32          `json:"from,omitempty"`
 		Config json.RawMessage `json:"config,omitempty"`
-		Model  *WorkerModel    `json:"model,omitempty"`
-	}{from, config, model}
+		*ModelPicks
+	}{from, config, picks}
 	return call[WorkerRevision](ctx, c, http.MethodPost, apiPath("tenants", tenant, "workers", worker, "revisions"), body)
 }
 

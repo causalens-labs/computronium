@@ -14,20 +14,22 @@ compc workers get triage     # groups ready, image unbuilt -> queued -> building
 
 - The platform's default capabilities come first, then each `--capability REF@TAG`. A `--capability` with a default's
   `scope:slug` (e.g. `platform:python@2`) replaces it. Each one's missing dependencies are added right before it.
-- `--model PROVIDER/CLASS` (`--param NAME=VALUE`, `--harness H`) sets the SOP's `models.json` `default` and `sop.env`
-  `HARNESS`, grants the provider's secret and adds the provider's capabilities. Without it the worker runs the default
-  SOP's model. Create adds `sop.env`'s `platform:HARNESS@latest` unless a capability of that slug is there. A param or
-  harness the class or provider does not take prints a `warning:`; the worker is created anyway.
+- `--model PROVIDER/CLASS` (`--param NAME=VALUE`, `--harness H`, `--key K`) gives its model, replacing the default
+  SOP's. Repeat it for several, each with its options inline: `--model anthropic/claude-opus-5-5,effort=high,key=deep
+  --model gemini/gemini-3.8-flash`. The first is the default unless `--default-model KEY`. What that writes, grants and
+  adds is in [models.md](models.md#pick-one-for-a-worker). Without it the worker runs the default SOP's model. `compc
+  self set-model --worker SLUG` adds more later.
 - Computronium's loop builds the image in the background. Lanes run only once it is `ready`.
 - Approving a revision builds again only when an image input changes: node, base image, capability refs or
   `build_egress_hosts`. A build names the versions refs' tags point at when it starts, so a moved tag needs
   `compc workers rebuild-image`; it refuses a tenant version no developer reviewed (`compc capabilities review`).
   A cpu, memory, disk or slots change alone resizes the image on its node without a build, once running lane runs end;
-  kept VMs keep their old size until replaced. Secrets, SOP files (`setup.sh`, prompts), mounts and `egress_hosts`
-  reach each lane run at its start, so changing them never rebuilds.
+  each lane's next run gets a fresh VM, as a kept VM is reused only at the same size. Secrets, SOP files (`setup.sh`,
+  prompts), mounts and `egress_hosts` reach each lane run at its start, so changing them never rebuilds.
 - A failed build is not retried by itself. `compc workers rebuild-image triage` (Rebuild image on the worker or About
-  page; a human member who may use the worker or a developer may run it, a member worker may not) builds again from the current revision with the same inputs, e.g. after a fix outside the revision, a moved base
-  image tag, a Computronium deploy, or a secret an `install.sh` reads. Running lane runs keep their image, and new ones
+  page; a human member who may use the worker or a developer may run it, a member worker may not) builds again from the
+  current revision with the same inputs, e.g. after a fix outside the revision, a moved base image tag, a Computronium
+  deploy, or a secret an `install.sh` reads. Running lane runs keep their image, and new ones
   start on the last built image until the new one is built. Moving or deleting a tag the image's refs name, or a
   Computronium deploy that changes the runtime, marks it out of date; `compc workers get triage` shows why, and only a
   rebuild clears it.
@@ -37,24 +39,25 @@ compc workers get triage     # groups ready, image unbuilt -> queued -> building
 ## Egress and credentials
 
 `worker.yaml`'s `sandbox.egress_hosts` (`--egress-host`) limits where lane runs connect: hostnames, `*.suffix` (its
-subdomains only), IPs or CIDRs. Empty is unrestricted. Computronium and the worker's storage node stay reachable.
+subdomains only), IPs or CIDRs. Empty is unrestricted. Computronium, the worker's storage node and its credentials'
+hosts ([integrations.md](integrations.md#secrets)) stay reachable without being listed. To restrict it, list just the
+hosts the work calls, e.g. the model's endpoint.
+
 `sandbox.build_egress_hosts` (`--build-egress-host`) does the same for image builds, e.g. `archive.ubuntu.com` for apt;
-Computronium stays reachable. A change rebuilds the image. Lane runs, `setup.sh` included, use only `egress_hosts`: install
-tools (mise, node, gh) at build time (a capability's `install.sh`, `compc capabilities search TOOL` finds one), not in
-each run.
+Computronium stays reachable. A change rebuilds the image. Capabilities' `install.sh` (their `npm install`, `pip
+install`) runs at image build under it, so `egress_hosts` never limits it. Lane runs, `setup.sh` included (it runs at
+each run's start), use only `egress_hosts`. Prefer build-time installs: install tools (mise, node, gh) with a
+capability (`compc capabilities search TOOL` finds one), not in each run. List package registries in `egress_hosts`
+only when runs install at runtime, e.g. the dependencies of a codebase being worked on.
 
 A capability's manifest hints at the hosts it reaches, which `compc capabilities get REF@TAG` shows. When a list is
-restricted, `compc workers create` and `compc self add-capability` print the hosts it leaves out, and a revision warns
-of each host its capabilities reach outside its lists (with its secrets' hosts). Nothing is added for you.
+restricted, `compc workers create` and `compc self add-capability` print an `egress:` line naming the hosts it leaves
+out, and a revision warns of each host its capabilities reach outside its lists (with its secrets' hosts). Nothing is
+added for you: list one only if runs use the tool reaching it. Widening egress needs a developer's approval; narrowing
+approves as any change.
 
-Secrets come from integrations ([integrations.md](integrations.md)): approving a revision grants every secret its
-`integrations` own, and its model provider's. A secret's kind is fixed at create. A worker never reads a
-`credential`'s secret values: each set secret key reaches a lane run as an env var holding a placeholder, which the
-infra node swaps for the value in request headers of HTTPS calls to its hosts, and those hosts join a restricted
-`egress_hosts`. Its public keys (`compc secrets set --public`) stay real values, which `compc secrets exec --granted`
-adds. An `env` secret is read with `compc secrets get`. An `ssh_key` signs for lane runs through `SSH_AUTH_SOCK`, and
-its private key never enters the VM. New values apply at once to every worker granted the secret, without a revision
-or a rebuild.
+Credentials come from the secrets of the worker's integrations, granted on approval: how each kind reaches a lane run
+is in [integrations.md](integrations.md#secrets).
 
 ```sh
 compc workers create coder --cpu 2 --memory-mib 4096 --disk-gib 20 --slots 1 \
@@ -63,10 +66,9 @@ compc workers create coder --cpu 2 --memory-mib 4096 --disk-gib 20 --slots 1 \
 
 ## Kept VMs
 
-After a run, the infra node keeps the lane's VM idle for `sandbox.keep_seconds` ([sop.md](sop.md#a-lane-run) has the
-default and maximum), and the lane's next run reuses it with the files it left. Idle VMs yield to other work on the
-node, which may stop or remove them sooner. `0` never keeps. It does not rebuild the image. A worker disabled and
-enabled again may resume on its kept VMs: for a fresh start, approve `keep_seconds: 0` or a rebuild meanwhile.
+How the infra node keeps a lane's VM between runs (`sandbox.keep_seconds`): [vm.md](vm.md#kept-vms). Changing
+`keep_seconds` does not rebuild the image. A worker disabled and enabled again may resume on its kept VMs: for a fresh
+start, approve `keep_seconds: 0` or a rebuild meanwhile.
 
 ## Talk to it
 
@@ -86,6 +88,8 @@ compc lanes list --worker triage                       # status and summary per 
 compc lanes transcript thread_1 --worker triage        # the lane as the worker's prompt reads it
 compc lanes search "deploy key" --worker triage        # its lanes' messages, connector events and text, best first
 compc lanes trace thread_1 --worker triage --last 20   # every row, compc's run elements included
+compc lanes trace thread_1 --worker triage --grep "exit 1"   # the n of each row holding every word
+compc lanes tool thread_1 42 --worker triage           # tool call 42's input and output as plain text
 compc lanes runs thread_1 --worker triage              # each run's kind (sop or hold), status and exit code
 compc lanes cancel thread_1 --worker triage            # end the live run and drop the queue; a hold run ends alone
 ```
@@ -129,29 +133,25 @@ Writing a SOP: [sop.md](sop.md). A capability: [capabilities.md](capabilities.md
 
 ## Reminders
 
-`worker.yaml`'s `reminders` are the SOP's, synced when a revision becomes current. `compc reminders create|update|delete`
-adds runtime ones, which revisions never touch. A runtime edit of a SOP reminder lasts until a revision changes it.
-A reminder fires on its lane (`routing_key`, `--lane`); `thread_new` starts a new thread on the worker's board each
-fire, titled by its text and fire time, whose lane answers there.
+`worker.yaml`'s `reminders` each fire on their lane (`routing_key`); how they sync with runtime ones and fire:
+[SKILL.md](SKILL.md#reminders).
 
 ## Connectors
 
-`worker.yaml`'s `connectors` subscribe the worker to the tenant's inbound connectors, e.g. a signed webhook or
-Forgejo's PR events, with rules that route them to its lanes. Inbound connectors, writing rules, Forgejo's
-facts and finding why a delivery went nowhere: [connectors.md](connectors.md).
+`worker.yaml`'s `connectors` route the tenant's inbound connectors' events to the worker's lanes:
+[connectors.md](connectors.md).
 
 ## Integrations
 
-`worker.yaml`'s `integrations` names the tenant's integrations the worker uses: their capabilities, secrets, MCP
-connections and inbound connectors. Any change to the list needs a developer's approval. Creating one and adding it:
-[integrations.md](integrations.md). Connecting MCP connections: [mcp_connections.md](mcp_connections.md).
+`worker.yaml`'s `integrations` names the tenant's integrations the worker uses: [integrations.md](integrations.md),
+their MCP connections [mcp_connections.md](mcp_connections.md).
 
 ## Memory
 
-A worker's memory bank holds stores of short numbered entries its runs see in their prompt (`compc memory show`), live
-across its lanes. The worker, any human member who may use it and developers add, correct or delete entries; only a human pins one, and a
-pinned one no worker changes. Give a worker a store with guidance saying what belongs, so it knows when to write and read
-it. A worker trims a full store; only a developer raises its limits.
+A worker's memory bank holds stores of short numbered entries its runs see in their prompt, live across its lanes (how
+a worker uses it: [SKILL.md](SKILL.md#memory)). The worker, any human member who may use it and developers add,
+correct or delete entries; only a human pins one, and a pinned one no worker changes. Give a worker a store with
+guidance saying what belongs, so it knows when to write and read it.
 
 ```sh
 compc memory show --worker triage

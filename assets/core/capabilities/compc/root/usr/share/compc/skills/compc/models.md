@@ -23,8 +23,7 @@ compc models providers delete gemini                                  # with its
 ```
 
 `--set KEY=-` (stdin) or `KEY=@FILE` and `--public KEY=VALUE` (e.g. a base URL) fill its secret, a credential with
-`--host`, else env. `--extra
-JSON` sets the whole extra, e.g.
+`--host`, else env ([integrations.md](integrations.md#secrets)). `--extra JSON` sets the whole extra, e.g.
 `{"base_url": "...", "api_key_env": "...", "compat": {...}, "context_window": N, "max_tokens": N}` with pi's compat
 object for a server it needs it for, and the model's limits (default pi's 128000 and 16384). `--capability REF@TAG`
 (repeatable) names a capability a worker picking one of its models gets added, e.g. a gateway's hosts and CA.
@@ -54,26 +53,40 @@ cannot list models (a Codex access token), or the provider's own error. A `--par
 
 ## Pick one for a worker
 
-A worker's model is a class of a provider with its parameters chosen, in its SOP's `models.json` under `default`, run
-by `sop.env`'s `HARNESS` (one of the provider's harnesses).
+A worker's model is a class of a provider with its parameters chosen and the harness that runs it (one of the
+provider's), in its SOP's `models.json` under a key. A worker may have several: `sop.env`'s `MODEL` names the default,
+and a lane's env `MODEL` picks another.
 
 ```
 compc self set-model gemini/gemini-3.8-flash --param effort=high          # yourself; --worker SLUG another worker
+compc self set-model anthropic/claude-opus-5-5 --key deep --no-default    # another model, the default kept
 compc workers create triage ... --model platform:local/Qwen3.8-27B --harness pi
+compc workers create triage ... --model anthropic/claude-opus-5-5,effort=high --model gemini/gemini-3.8-flash,key=fast
 ```
 
-`--param NAME=VALUE` is one of the class's parameters: a choice, or a number within its range. Computronium writes the model
-(with `provider_ref`, the provider's REF), grants the provider's secret and adds `platform:HARNESS@latest` and the
-provider's capabilities unless a capability of that slug is there. Old capabilities and grants stay. A param or harness the
-class or provider does not take is a warning: harness tries it anyway. An unknown provider or class is an error.
+`compc models providers list` shows each provider's harnesses, the native one first; `compc models classes list
+PROVIDER` its classes and parameters. `--param NAME=VALUE` is one of the class's parameters: a choice, or a number
+within its range. Computronium writes the model into `models.json` with its harness (`--harness`, default the provider's
+native one) and `provider_ref` (the provider's REF; harness ignores it), under `--key` (default the class and its
+effort, e.g. `gemini-3-8-flash-high`), replacing the model of that key, and makes it `sop.env`'s `MODEL` unless
+`--no-default`. Create's `--model`s replace the default SOP's models instead; the first is the default unless
+`--default-model KEY`, and `PROVIDER/CLASS,NAME=VALUE,harness=H,key=K` gives a model's options inline. Changing a model's
+effort with `set-model` adds a new key beside the old: `compc self remove-model KEY` drops the old one.
+`compc self default-model KEY` picks another default. With
+two or more models, a lane's env picks one through `MODEL`. It grants the provider's secret and adds
+`platform:HARNESS@latest` and the provider's capabilities unless a capability of that slug is there. Old capabilities
+and grants stay. Granting a secret the worker lacks needs a developer: the revision stays proposed. A `warning:` names a
+param or harness the class or provider does not take (harness tries it anyway; create makes the worker anyway) or a
+capability not found. An unknown provider or class is an error.
 
 ## Harness auth
 
 harness checks nothing: each harness CLI reads its auth and endpoint from the run's env, and a wrong or missing one
 fails the turn with that CLI's auth error. The provider's secret reaches the env once a revision picking it is
-approved: secret keys (placeholders in a credential, the node swapping in the value on HTTPS to its hosts) and public
-keys (endpoints, switches) as real values. Keys that sign requests (AWS access keys, a service account) need an env
-secret, without hosts. With `egress_hosts` set, add the gateway, Bedrock or Vertex host unless the secret's hosts cover it.
+approved: secret keys (placeholders in a credential, the node swapping in the value on HTTPS to its hosts) and
+public keys (endpoints, switches) as real values. Keys that sign requests (AWS access keys, a service account) need an
+env secret, without hosts. With `egress_hosts` set, add the gateway, Bedrock or Vertex host unless the secret's hosts
+cover it.
 
 Put exactly one credential in a provider: with two the CLI picks silently, and an API key bills instead of a
 subscription. claude prefers Bedrock or Vertex, then `ANTHROPIC_AUTH_TOKEN`, then `ANTHROPIC_API_KEY`, then
@@ -90,8 +103,8 @@ An anthropic provider, for claude:
 | Bedrock, access keys | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | `CLAUDE_CODE_USE_BEDROCK=1`, `AWS_REGION` | none |
 | Google Vertex AI | a service account JSON key | `CLAUDE_CODE_USE_VERTEX=1`, `CLOUD_ML_REGION`, `ANTHROPIC_VERTEX_PROJECT_ID` | none |
 
-- Subscription (Pro, Max, Ultra, Team or Enterprise seat): `claude setup-token` on a machine with a browser prints a token
-  lasting a year.
+- Subscription (Pro, Max, Ultra, Team or Enterprise seat): `claude setup-token` on a machine with a browser prints a
+  token lasting a year.
 - API key: platform.claude.com/keys/api-keys, scoped to the workspace that should pay.
 - Bedrock: enable the Claude models in the console's Model access in `AWS_REGION`, then a Bedrock API key or an IAM
   user's keys allowed `bedrock:InvokeModel*`. Vertex: enable them in Model Garden, then a service account with
@@ -114,7 +127,7 @@ An openai provider, for codex:
 pi and opencode read the provider's key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, an openai-compatible
 one's `api_key_env`). A Gemini key comes from https://aistudio.google.com/apikey, on a billed project for real work.
 
-A worker whose model fails to authenticate: `compc secrets exec --granted -- claude -p 'Reply with OK'` (or `codex exec`)
-prints OK or the auth error. It cannot fix the key: tell the user what to provide, from this page, and that a developer
-replaces the provider's secret in Computronium (Develop, Models, the provider's ⋯ menu). Never ask for a value in the
-thread.
+A worker whose model fails to authenticate: `compc secrets exec --granted -- claude -p 'Reply with OK'` (or `codex
+exec`) prints OK or the auth error. It cannot fix the key: tell the user what to provide, from this page, and that a
+developer replaces the provider's secret in Computronium (Develop, Models, the provider's ⋯ menu). Never ask for a value
+in the thread.

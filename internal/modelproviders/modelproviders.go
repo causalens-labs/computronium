@@ -79,13 +79,15 @@ type Model struct {
 	Params        map[string]any `json:"params,omitempty"`
 	// ProviderRef is the compc provider it was picked from, platform:slug or tenant:slug, which harness ignores.
 	ProviderRef string `json:"provider_ref,omitempty"`
+	// Harness runs it unless harness run's --harness is set, the provider's native one when empty.
+	Harness string `json:"harness,omitempty"`
 }
 
 var (
 	envKey    = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`)
 	paramName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 	// providerRef is compc's platform:slug or tenant:slug.
-	providerRef = regexp.MustCompile(`^(?:platform|tenant):[a-z0-9][a-z0-9_]{0,63}$`)
+	providerRef = regexp.MustCompile(`^(?:platform|tenant):[a-z0-9][a-z0-9_-]{0,63}$`)
 )
 
 // Validate checks the type and its extra: none for the native types, a well-formed CompatibleExtra for openai-compatible.
@@ -177,6 +179,9 @@ func (m Model) Validate(class *ModelClass) error {
 	}
 	if m.ProviderRef != "" && !providerRef.MatchString(m.ProviderRef) {
 		return fmt.Errorf("model %s provider_ref %q must be platform:slug or tenant:slug", m.ID, m.ProviderRef)
+	}
+	if m.Harness != "" && !slices.Contains([]string{HarnessClaude, HarnessCodex, HarnessPi, HarnessOpencode}, m.Harness) {
+		return fmt.Errorf("model %s harness %q is not claude, codex, pi or opencode", m.ID, m.Harness)
 	}
 	if class != nil {
 		if err := class.Validate(); err != nil {

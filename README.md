@@ -65,6 +65,15 @@ curl -fsSL https://computronium.causalens.com/install.sh | sh
 and starts the launcher, which asks a few questions the first time it runs. If you already have an install, its data
 is kept.
 
+### Production
+
+The launcher runs in the foreground and is meant for personal use and trials. For production on Linux, run the same
+install with Docker Compose or rootful Podman Compose. [`compose.yaml`](compose.yaml), also at
+`~/computronium/app/compose.yaml`, runs PostgreSQL, the server and both nodes in stock images, with the binaries mounted
+from `~/computronium/app`, so there are no images to build. Unlike the launcher, these containers run as root. Its
+header has the setup steps. Copy it next to `app/` and edit it to fit your setup, for example ports, node sizes or a
+TLS proxy. Install with `--no-start` so the launcher does not start too. Each service gets only the secrets it needs.
+
 ## What's in this repo
 
 This repo contains the parts of Computronium that run where the work happens: the launcher, the sandbox, the storage

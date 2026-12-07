@@ -30,11 +30,11 @@ const tenant = "home"
 // answers are the first run's prompts; username and password stay empty when an earlier run saved the admin's token.
 type answers struct{ username, password, listen string }
 
-var usernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,63}$`)
+var usernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 func validUsername(s string) error {
 	if !usernamePattern.MatchString(s) {
-		return errors.New("lowercase letters, digits and _, starting with a letter or digit")
+		return errors.New("lowercase letters, digits, _ and -, starting with a letter or digit")
 	}
 	return nil
 }

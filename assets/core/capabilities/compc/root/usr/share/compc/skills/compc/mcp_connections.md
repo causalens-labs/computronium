@@ -23,7 +23,7 @@ not `active` is a warning, not an error.
 
 ## Expiry
 
-Computronium refreshes tokens before they expire. When the provider refuses a refresh (`invalid_grant`) or issued no refresh
-token, the connection becomes `expired`, every developer gets an inbox notice, and its MCP calls fail saying a developer
-must reconnect it. Tell the user that a developer must reconnect it in Computronium (the integration's page, Reconnect)
-or with `compc integrations connect SLUG`.
+Computronium refreshes tokens before they expire. When the provider refuses a refresh (`invalid_grant`) or issued no
+refresh token, the connection becomes `expired`, every developer gets an inbox notice, and its MCP calls fail saying a
+developer must reconnect it. Tell the user that a developer must reconnect it in Computronium (the integration's page,
+Reconnect) or with `compc integrations connect SLUG`.

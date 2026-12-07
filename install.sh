@@ -9,12 +9,13 @@ REPO=https://github.com/causalens-labs/computronium
 
 usage() {
   cat <<'USAGE'
-Usage: install.sh [--version VERSION] [--from DIR]
+Usage: install.sh [--version VERSION] [--from DIR] [--no-start]
 
 Install Computronium on this machine and start it. Downloads the latest release (or VERSION, e.g. 2026.12.04) from
 GitHub, checks the release's signature over SHA256SUMS and the package's sha256, unpacks it into ~/computronium/app
 (replacing an earlier install, keeping its data) and runs ~/computronium/app/bin/computronium, which asks a few
 questions on the first run. --from DIR installs from a folder holding a release's files instead of downloading them.
+--no-start only installs, for running it with ~/computronium/app/compose.yaml instead of the launcher.
 
   curl -fsSL https://computronium.causalens.com/install.sh | sh
   curl -fsSL https://computronium.causalens.com/install.sh | sh -s -- --version 2026.12.04
@@ -23,12 +24,13 @@ USAGE
 
 die() { echo "install.sh: $*" >&2; exit 1; }
 
-version='' from=''
+version='' from='' start=1
 while [ $# -gt 0 ]; do
   case "$1" in
     -h | --help) usage; exit 0 ;;
     --version) [ $# -ge 2 ] || die "--version needs a value"; version=$2; shift 2 ;;
     --from) [ $# -ge 2 ] || die "--from needs a value"; from=$(cd "$2" && pwd); shift 2 ;;
+    --no-start) start=0; shift ;;
     *) usage >&2; die "unknown argument $1" ;;
   esac
 done
@@ -46,7 +48,8 @@ esac
 
 if [ "$platform" != darwin-arm64 ]; then
   [ -e /dev/kvm ] || die "/dev/kvm is missing: enable virtualization (KVM) for this machine"
-  [ -r /dev/kvm ] && [ -w /dev/kvm ] ||
+  # Only the launcher runs smolvm as this user; compose.yaml runs it as root.
+  [ "$start" = 0 ] || { [ -r /dev/kvm ] && [ -w /dev/kvm ]; } ||
     die "no access to /dev/kvm: run 'sudo usermod -aG kvm $(id -un)', then log out and in again"
   command -v xz >/dev/null || die "xz is missing: install xz-utils (Debian, Ubuntu) or xz (Fedora, Arch)"
 fi
@@ -105,5 +108,9 @@ rm -rf "$home/app"
 mv "$home/app.new" "$home/app"
 rm -rf "$tmp"
 trap - EXIT
+if [ "$start" = 0 ]; then
+  echo "installed into $home/app; not started (--no-start)"
+  exit 0
+fi
 # stdin is this script when piped from curl, so the launcher's questions read the terminal.
 exec "$home/app/bin/computronium" </dev/tty

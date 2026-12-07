@@ -10,16 +10,19 @@ contexts a user attaches to a message. Models are not capabilities: model provid
 ```
 <slug>/
   asset.json       {"name", "description", "version"}: what search shows; not packed
-  capability.json  the manifest: skills, mcp_servers, dependencies, contexts, secrets, egress_hosts (`compc capabilities get REF` shows one)
+  capability.json  the manifest: skills, mcp_servers, dependencies, contexts, secrets, egress_hosts
+                   (`compc capabilities get REF` shows one)
   install.sh       optional, run as root at image build after every payload is unpacked, in ref order
   root/            optional, unpacked over /
 ```
 
 - **install.sh**: POSIX sh, `set -eu`, Ubuntu 24.04 (apt) unless it says otherwise. Pin what it installs and make
   `version` that package's version (`pi@1.6.0`), `1` when nothing is pinned. End with a check that fails the build
-  when the install did not take (run the tool once, as `worker` with `runuser -u worker --`, under `timeout` if it can hang).
+  when the install did not take (run the tool once, as `worker` with `runuser -u worker --`, under `timeout` if it can
+  hang).
 - **dependencies**: advice only (`platform:node@latest`): `compc workers create` and `compc self add-capability` add
-  missing ones, a build never adds them, so an install checks what it needs and fails naming the capability to add first.
+  missing ones, a build never adds them, so an install checks what it needs and fails naming the capability to add
+  first.
 - **skill**: `root/usr/share/<slug>/skills/<name>/SKILL.md`, listed in `skills` with that dir as `path`.
 - **cache**: `root/etc/comp/cache.d/<slug>.json` adds compc caches (`compc cache -h`), e.g. patchright's Chrome logins.
 - **env**: `root/etc/profile.d/<slug>.sh` reaches login shells only, not the harness. Env a run needs goes in a
@@ -29,8 +32,8 @@ contexts a user attaches to a message. Models are not capabilities: model provid
   sets, and under claude, pi or opencode the rest of the run's env too, every granted secret included. `{"name", "url",
   "headers"}` is a remote one (a GitHub PAT, a Linear key, a gateway's key): a header value is a literal without `$`,
   `{` or `}`, `${KEY}`, or `Bearer ${KEY}` for `Authorization`, `KEY` one of its `secrets`, passed by name only. Put the
-  key in a credential whose `--host` is the server's host, list that host in `egress_hosts`, and use `https` on the default
-  port: the sandbox holds a placeholder.
+  key in a credential whose `--host` is the server's host, list that host in the manifest's `egress_hosts`, and use
+  `https` on the default port: the sandbox holds a placeholder.
 
 ## Secrets
 
@@ -49,9 +52,9 @@ and how to get it is an integration template's job, not the capability's: write 
 
 `egress_hosts` lists the hosts the capability's tools reach in lane runs, `build_egress_hosts` those its `install.sh`
 reaches: hostnames, `*.suffix`, IPs or CIDRs. `[]` means none, absent means unknown, and `"*"` means its tools also
-reach hosts the task or user picks (a browser, a mail client). They are hints for a worker's restricted
-`sandbox.egress_hosts` and `build_egress_hosts`, never added for it. List every host runs reach, API and auth hosts
-included; leave `build_egress_hosts` unset unless you know them.
+reach hosts the task or user picks (a browser, a mail client). List every host runs reach, API and auth hosts
+included; leave `build_egress_hosts` unset unless you know them. How a worker's own lists use these hints:
+[workers.md](workers.md#egress-and-credentials).
 
 ## Contexts
 
@@ -71,8 +74,8 @@ their message, as `<context capability="platform:r_did" slug="diff-in-diff">INJE
   it helps with, not the tool's internals.
 - **injection**, at most 2000 characters: what the worker reads. Short and imperative. With a skill, name it to load
   ("Load the r_did skill and follow it"); without one, say what is installed and where, and to use it. Add where
-  results go when that matters. Without a needed secret: "add the integration for it (`compc integrations list`), else tell the user to
-  create one from the TEMPLATE template".
+  results go when that matters. Without a needed secret: "add the integration for it (`compc integrations list`), else
+  tell the user to create one from the TEMPLATE template".
 - **first_thread**: `true` pre-selects it on a worker's first thread, as compc's `setup-interview`.
 - One context per capability, more only for distinct tasks (compc: setup, self-edit, schedule, memory). Infrastructure
   nobody asks for by name (harnesses, node, display) has none.
@@ -96,13 +99,21 @@ every run's env and `<vm>` shows its state. `runtime_dir` makes `/run/<dir>`, wh
 
 ## Iterate
 
+To change a capability, push your own copy as a tenant capability and use its version:
+
 ```sh
+compc capabilities search "postgres"                           # capabilities you can add, best match first
 compc capabilities checkout platform:postgres@latest /tmp/pg   # or start a new dir
+# edit; then raise "version" in /tmp/pg/asset.json, e.g. "1" -> "2"
 compc capabilities push /tmp/pg --to tenant:pg                 # prints tenant:pg@N pushed
 ```
 
-Name the pushed version in a revision's `sandbox.capabilities` (`compc self add-capability tenant:pg@N` for yourself).
+Then name the pushed version in a revision's `sandbox.capabilities`: `compc self edit`, replace
+`platform:postgres@latest` with `tenant:pg@N` in `~/proposal/worker.yaml`, and `compc self push`; or `compc self
+add-capability tenant:pg@N`. Name your versions by number: your pushes do not move `latest`. An edited payload at a
+version that exists is refused, so each edit raises `asset.json`'s version.
+
 A ref names the version its tag points at when the image builds. A member's version waits for a developer's review
-(`compc capabilities review tenant:pg@N`) before a worker approves its own revision naming it, and a build refuses it until then.
-A changed payload needs a new version: raise `asset.json`'s. The image rebuilds when refs change (a moved tag alone needs
-`compc workers rebuild-image`), and a failed build's log shows the failing install or service check.
+(`compc capabilities review tenant:pg@N`) before a worker approves its own revision naming it, and a build refuses it
+until then. The image rebuilds when refs change (a moved tag alone needs `compc workers rebuild-image`), and a failed
+build's log shows the failing install or service check.

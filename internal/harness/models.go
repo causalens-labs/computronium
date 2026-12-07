@@ -26,7 +26,7 @@ type ModelConfig struct {
 }
 
 // UseModels makes a new session's request run the model its Model names in the models file at path ({key:
-// modelproviders.Model}), on its Harness or the provider's native one: modelproviders.ForHarness gives the harness's model,
+// modelproviders.Model}), on its Harness, else the model's, else the provider's native one: modelproviders.ForHarness gives the harness's model,
 // effort, env and provider. The model's effort param is the effort, so Effort must be unset. No key is checked: the caller's
 // env configures the harness's auth, and a misconfigured one fails the turn with the harness's own auth error.
 func UseModels(request Request, path string) (Request, error) {
@@ -46,7 +46,7 @@ func UseModels(request Request, path string) (Request, error) {
 		return request, fmt.Errorf("--models %s has no model %q (has %s)", path, request.Model, strings.Join(slices.Sorted(maps.Keys(models)), ", "))
 	}
 	if request.Harness == "" {
-		request.Harness = modelproviders.NativeHarness(model.ModelProvider)
+		request.Harness = cmp.Or(model.Harness, modelproviders.NativeHarness(model.ModelProvider))
 	}
 	invocation, err := modelproviders.ForHarness(request.Harness, model)
 	if err != nil {

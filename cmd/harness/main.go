@@ -192,8 +192,8 @@ Deletion failures are reported separately on stderr and do not change the result
 system prompt, working directory, skills, MCP servers and --lean apply, so those flags are rejected with it. --effort sets the
 effort of this and later turns, else the session's applies. Only one run holds a session at a time (exit 4).
 --models FILE makes --model KEY a key of FILE, a JSON object of models ({KEY: {"model_provider": {"type", "extra"}, "id",
-"params"}}, a Computronium worker's models.json), run on --harness or, when left out, the provider's native one (anthropic claude,
-openai codex, google and openai-compatible pi). The harness gets the model id (provider/id for pi and opencode), its effort
+"params", "harness"}}, a Computronium worker's models.json), run on --harness or, when it is empty, the model's harness, else the
+provider's native one (anthropic claude, openai codex, google and openai-compatible pi). The harness gets the model id (provider/id for pi and opencode), its effort
 param as --effort (--effort is then refused) and, for an openai-compatible provider on pi or opencode, a provider "custom"
 registered per session, its key read from the env key the provider's api_key_env names. No key is checked: the env configures
 the harness's auth (compc secrets exec --granted adds a worker's), and a missing key fails the turn with the harness's auth
@@ -252,7 +252,7 @@ failed and to tell the user, so the turn still runs.
 arrive; a write failure warns on stderr and keeps the exit code. --timeout cancels the run, with any --updates turns, after that long
 (default: only the runtime limit applies).
 --upload-to-compc posts the turn into the lane run of COMPC_TOKEN (compc lanes emit) as it runs: each assistant message as a
-text element, its plaintext reasoning (pi, opencode) as a thinking element and each tool call, once finished, as a tool_call element with name, input, output, is_error and tool_id; a claude subagent's elements also carry parent, the
+text element, its plaintext reasoning (pi, opencode) as a thinking element and each tool call as a tool_call element with name, input and tool_id when it starts, its output and is_error added when it ends (posted whole when the harness reports it only finished); a claude subagent's elements also carry parent, the
 tool_id of the call that spawned it. Uploads are best effort and never fail the turn: a failed post is retried in order (1s doubling to 30s, an Idempotency-Key per element so Computronium
 writes it once; a 4xx but 408 and 429 drops it), and after the turn the rest gets 15s, even when cancelled; what is left is an upload_incomplete warning on stderr, keeping the exit
 code. The run's exit 0 checkpoints the elements.
@@ -394,7 +394,7 @@ failed, cancelled or timed out turn.
 	cmd.Flags().BoolVar(&template, "template", false, "expand {{sh: CMD}} in the message and system prompt to CMD's output")
 	cmd.Flags().StringVar(&traceTo, "trace-to", "", "write the final session JSON to this file")
 	cmd.Flags().StringVar(&logTo, "log-to", "", "write the harness's raw stdout and stderr to this file as they arrive")
-	cmd.Flags().BoolVar(&upload, "upload-to-compc", false, "post assistant messages, thinking and finished tool calls to the lane run of COMPC_URL and COMPC_TOKEN as they arrive")
+	cmd.Flags().BoolVar(&upload, "upload-to-compc", false, "post assistant messages, thinking and tool calls (started, then their result) to the lane run of COMPC_URL and COMPC_TOKEN as they arrive")
 	cmd.Flags().StringVar(&request.Resume, "resume", "", "ID of the session to run another turn of")
 	cmd.Flags().BoolVar(&resumeLatest, "resume-latest", false, "resume the latest session if the --resume-* limits allow, else start a new one from this run's flags")
 	cmd.MarkFlagsMutuallyExclusive("resume", "resume-latest")
@@ -408,7 +408,7 @@ failed, cancelled or timed out turn.
 	cmd.Flags().IntVar(&check.MaxTurns, "check-max-turns", 3, "with --check, the most extra turns a run takes for a failing check")
 	cmd.Flags().StringVar(&check.Failed, "check-failed", "", "with --check, shell command run once when the check still fails after --check-max-turns, the last output on stdin")
 	cmd.Flags().DurationVar(&timeout, "timeout", 0, "cancel the run, with any --updates turns, after this long (default: the runtime limit applies)")
-	cmd.Flags().StringVar(&request.Harness, "harness", "", "claude, codex, pi, opencode or test (required for a new session, unless --models gives the provider's native one)")
+	cmd.Flags().StringVar(&request.Harness, "harness", "", "claude, codex, pi, opencode or test (required for a new session, unless --models gives the model's or the provider's native one; empty is unset)")
 	cmd.Flags().StringVar(&request.Model, "model", "", "a key of --models, else a model passed to the harness as is (required for a new session)")
 	cmd.Flags().StringVar(&models, "models", "", "JSON file of models by key (a worker's models.json) that --model picks from (new sessions)")
 	cmd.Flags().StringVar(&request.SystemPrompt, "system-prompt", "", "instructions appended to the harness system prompt (with --lean, replacing it)")
