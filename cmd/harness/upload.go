@@ -201,7 +201,15 @@ func (u *uploader) post(ctx context.Context, q queued) error {
 	case e.Type == harness.ItemThinking:
 		element["type"] = "thinking"
 	case e.Tool != nil:
-		element = compcclient.AddLaneElementJSONRequestBody{"type": "tool_call", "name": e.Tool.Name, "input": e.Tool.Input, "output": e.Tool.Output, "is_error": e.Tool.IsError}
+		element = compcclient.AddLaneElementJSONRequestBody{
+			"type": "tool_call", "name": e.Tool.Name, "input": e.Tool.Input, "output": e.Tool.Output, "is_error": e.Tool.IsError,
+		}
+	}
+	if e.Tool != nil && e.Tool.ID != "" {
+		element["tool_id"] = e.Tool.ID
+	}
+	if e.Parent != "" {
+		element["parent"] = e.Parent
 	}
 	if q.harnessSessionID != "" {
 		element["harness_session_id"] = q.harnessSessionID

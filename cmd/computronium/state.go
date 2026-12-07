@@ -99,15 +99,19 @@ func random(n int, encode func([]byte) string) (string, error) {
 	return encode(b), nil
 }
 
-// capacity is what sandbox_service may use for VMs: half the host's CPUs, memory and the state dir's free disk.
-type capacity struct{ cpu, memoryMiB, diskGiB int64 }
-
-func halfOf(cpus int, memoryBytes, freeDiskBytes uint64) capacity {
-	return capacity{
-		cpu:       max(1, int64(cpus)/2),
-		memoryMiB: max(1024, int64(memoryBytes/2>>20)), // #nosec G115 -- host memory in MiB fits int64.
-		diskGiB:   max(10, int64(freeDiskBytes/2>>30)), // #nosec G115 -- disk in GiB fits int64.
+// sandboxCapacity is the infra node's size, which secrets.env's SANDBOX_CAPACITY_* keys override; the default fits a
+// default worker (1 CPU, 1 GiB memory, 10 GiB disk, 2 slots).
+func sandboxCapacity(env map[string]string) []string {
+	out := make([]string, 0, 3)
+	for _, d := range [...]struct{ key, value string }{
+		{"SANDBOX_CAPACITY_CPU", "4"}, {"SANDBOX_CAPACITY_MEMORY_MIB", "8192"}, {"SANDBOX_CAPACITY_DISK_GIB", "20"},
+	} {
+		if v := env[d.key]; v != "" {
+			d.value = v
+		}
+		out = append(out, d.key+"="+d.value)
 	}
+	return out
 }
 
 // stateDirs are the state dir's subdirs, all private to this user.

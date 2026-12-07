@@ -27,8 +27,8 @@ compc self remove-integration github         # drops it and the capabilities no 
 
 Never ask for a value in the thread.
 
-`worker.yaml`'s `integrations` lists your tenant's integration slugs. The save that adds one pins its capabilities the
-config lacks (at any tag), after the dependencies they lack. The save that removes one unpins them unless another
+`worker.yaml`'s `integrations` lists your tenant's integration slugs. The save that adds one adds its capabilities the
+config lacks (at any tag), after the dependencies they lack. The save that removes one drops them unless another
 listed integration brings them; dependencies stay. Approval grants the secrets and MCP connections of every listed
 integration, so any change to the list needs a developer. A revision naming a deleted integration cannot be approved.
 

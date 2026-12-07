@@ -1,5 +1,5 @@
 #!/bin/sh
-# The desktop menu's programs from other capabilities (jwmrc includes this at jwm's start): those installed show.
+# The desktop menu's programs from other capabilities (jwmrc includes this at jwm's start): each ships a menu.d/*.xml of <Program> entries.
 echo '<JWM>'
-if command -v google-chrome >/dev/null; then echo '<Program label="Google Chrome">google-chrome</Program>'; fi
+for f in /usr/local/lib/display/menu.d/*.xml; do [ -e "$f" ] && cat "$f"; done
 echo '</JWM>'

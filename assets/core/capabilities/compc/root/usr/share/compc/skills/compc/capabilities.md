@@ -11,15 +11,15 @@ contexts a user attaches to a message. Models are not capabilities: model provid
 <slug>/
   asset.json       {"name", "description", "version"}: what search shows; not packed
   capability.json  the manifest: skills, mcp_servers, dependencies, contexts, secrets, egress_hosts (`compc capabilities get REF` shows one)
-  install.sh       optional, run as root at image build after every payload is unpacked, in pin order
+  install.sh       optional, run as root at image build after every payload is unpacked, in ref order
   root/            optional, unpacked over /
 ```
 
 - **install.sh**: POSIX sh, `set -eu`, Ubuntu 24.04 (apt) unless it says otherwise. Pin what it installs and make
   `version` that package's version (`pi@1.6.0`), `1` when nothing is pinned. End with a check that fails the build
   when the install did not take (run the tool once, as `worker` with `runuser -u worker --`, under `timeout` if it can hang).
-- **dependencies**: advice only (`platform:node@latest`): `compc workers create` and `compc self add-capability` pin
-  missing ones, a build never adds them, so an install checks what it needs and fails naming the capability to pin first.
+- **dependencies**: advice only (`platform:node@latest`): `compc workers create` and `compc self add-capability` add
+  missing ones, a build never adds them, so an install checks what it needs and fails naming the capability to add first.
 - **skill**: `root/usr/share/<slug>/skills/<name>/SKILL.md`, listed in `skills` with that dir as `path`.
 - **cache**: `root/etc/comp/cache.d/<slug>.json` adds compc caches (`compc cache -h`), e.g. patchright's Chrome logins.
 - **env**: `root/etc/profile.d/<slug>.sh` reaches login shells only, not the harness. Env a run needs goes in a
@@ -101,6 +101,8 @@ compc capabilities checkout platform:postgres@latest /tmp/pg   # or start a new 
 compc capabilities push /tmp/pg --to tenant:pg                 # prints tenant:pg@N pushed
 ```
 
-Pin the pushed version in a revision's `sandbox.capabilities` (`compc self add-capability tenant:pg@N` for yourself).
-A changed payload needs a new version: raise `asset.json`'s. The image rebuilds when pins change, and a failed build's
-log shows the failing install or service check.
+Name the pushed version in a revision's `sandbox.capabilities` (`compc self add-capability tenant:pg@N` for yourself).
+A ref names the version its tag points at when the image builds. A member's version waits for a developer's review
+(`compc capabilities review tenant:pg@N`) before a worker approves its own revision naming it, and a build refuses it until then.
+A changed payload needs a new version: raise `asset.json`'s. The image rebuilds when refs change (a moved tag alone needs
+`compc workers rebuild-image`), and a failed build's log shows the failing install or service check.

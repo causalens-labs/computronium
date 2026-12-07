@@ -26,13 +26,16 @@ patchright-cli stop                        # closes Chrome
 - Downloads, PDFs too, land in `~/Downloads`: the command that started one prints `downloaded PATH`, `downloads`
   lists them.
 - Other commands: `type`, `select`, `hover`, `scroll [up]`, `back`, `forward`, `reload`, `eval`, `tabs`, `tab N`,
-  `newtab [URL]`, `closetab`, `start`, `restart`. `patchright-cli COMMAND -h` explains each.
+  `newtab [URL]`, `closetab`, `window`, `start`, `restart`. `patchright-cli COMMAND -h` explains each.
+- It is the VM's only Chrome: `google-chrome` and the display's menu open a window in it. A person watching the display
+  sees it there; `window [URL]` opens one for them, and your active tab stays.
 - Tabs a click opens become active. `tabs` marks the active one with `*`.
 - Chrome hung, or you need a fresh identity: `patchright-cli restart`, or `restart --profile DIR` for another profile.
   The default `~/.chrome-profile` keeps its cookies, session ones too, across VMs through Computronium's `browser` cache.
   Its saved passwords, caches, localStorage and IndexedDB last only as long as this VM.
-- Every command starts Chrome when it is not running, also after it crashed or was closed. It closes after 30 minutes
-  without a `patchright-cli` command; a script running longer should run `patchright-cli start` now and then.
+- Chrome stays open across commands and runs for as long as the VM lives, with its tabs and logins. Every command
+  starts it when it is not running, also after it crashed or was closed.
+- At most 4 tabs: past that, each command closes the oldest ones other than the active tab.
 - A CAPTCHA or login you cannot pass: stop and say so, with a screenshot.
 - Log: `/tmp/patchright-cli-<uid>.log`.
 

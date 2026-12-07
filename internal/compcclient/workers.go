@@ -40,7 +40,7 @@ func (c *Client) RepairWorker(ctx context.Context, tenant, worker string) (Worke
 	return call[Worker](ctx, c, http.MethodPost, apiPath("tenants", tenant, "workers", worker, "repair"), nil)
 }
 
-// RebuildWorkerImage has compc build the worker's sandbox image again from its current revision (developer).
+// RebuildWorkerImage has compc build the worker's sandbox image again from its current revision (human member who may use the worker, or developer).
 func (c *Client) RebuildWorkerImage(ctx context.Context, tenant, worker string) (Worker, error) {
 	return call[Worker](ctx, c, http.MethodPost, apiPath("tenants", tenant, "workers", worker, "rebuild-image"), nil)
 }

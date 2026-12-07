@@ -1,0 +1,1 @@
+{"name": "Rootless jails", "description": "newuidmap and newgidmap from apt (uidmap) with a subordinate id range for worker, so worker can be root of a user namespace with many ids without being root on the VM: the compc stack's mock launcher jails, rootless podman or buildah", "version": "1"}

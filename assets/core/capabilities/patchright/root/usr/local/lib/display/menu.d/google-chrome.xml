@@ -1,0 +1,2 @@
+<!-- A window in patchright-cli's Chrome, started if needed, so a person and the agent share one browser and its logins. -->
+<Program label="Google Chrome">patchright-cli window</Program>

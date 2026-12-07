@@ -9,7 +9,7 @@ changes from its next new session; a new model effort applies to the resumed ses
 ```
 compc self set-model gemini/gemini-3.8-flash --param effort=high   # model: PROVIDER/CLASS, its params, --harness H
 compc self add-capability py_data                     # a capability: py_data, platform:py_data or tenant:py_data@2
-compc self remove-capability py_data                  # unpin it at any tag; its dependencies stay
+compc self remove-capability py_data                  # drop it at any tag; its dependencies stay
 compc self add-integration github                     # a service: capabilities with their secrets (integrations.md)
 compc self remove-integration github                  # drop it and its pieces no other integration of yours brings
 compc self set-size --cpu 2 --memory-mib 4096         # cpu, memory or disk; only the flags you pass change
@@ -19,8 +19,8 @@ compc self abandon                                    # drop your open proposal
 - `compc self set-model` takes a class of a model provider: `compc models providers list` shows the providers (with the
   harnesses each runs on, the native one first), `compc models classes list PROVIDER` their classes and parameters.
   Computronium writes `models.json`'s `default` and `sop.env`'s `MODEL=default` and `HARNESS` (default the provider's native
-  one), grants the provider's secret and pins `platform:HARNESS@latest` and the provider's capabilities unless you pin
-  that slug. Old pins and grants stay. Granting a secret you lack needs a developer: the revision stays proposed, tell
+  one), grants the provider's secret and adds `platform:HARNESS@latest` and the provider's capabilities unless you have
+  that slug. Old capabilities and grants stay. Granting a secret you lack needs a developer: the revision stays proposed, tell
   the user. A `warning:` names a param or harness the class or provider does not take, or a capability not found.
 - A capability without a version is `@latest`. One needing a secret key your integrations leave unset makes
   `compc self add-capability` name the integrations that set it: add one ([Missing secret keys](#missing-secret-keys)).
@@ -52,7 +52,8 @@ compc self abandon                                    # drop your open proposal
 ## Approval
 
 You approve your own change when you are self_modifying and it changes no integration, adds no secret or node, widens no egress
-(`egress_hosts`, `build_egress_hosts`), raises no resource (cpu, memory, disk) and changes no connector. With the developer role you approve any. Otherwise it stays proposed until a developer approves it.
+(`egress_hosts`, `build_egress_hosts`), raises no resource (cpu, memory, disk), changes no connector and pins no tenant capability version no developer reviewed (a version
+you push waits for a developer's `compc capabilities review`, `latest` tag or approval). With the developer role you approve any. Otherwise it stays proposed until a developer approves it.
 Not self_modifying, every change of yours waits for a developer: prompts, `sop.env`, removing
 a capability, narrowing egress alike.
 
@@ -80,18 +81,39 @@ propose a second revision: check out again and redo your edits there. The files,
 - `prompts/`: `system_PERSONA.md` is your system prompt, `message_PERSONA.md` each run's message, `resume_PERSONA.md`
   the message when resuming your last session, for the lane's persona (see below). `{{sh: CMD}}` in them becomes CMD's
   output, with `sop.env` in its env.
+- `skills/NAME/`: a skill you learned, an Agent Skill whose `SKILL.md` is named `NAME` ([Skills you learn](#skills-you-learn)).
 - `setup.sh`: sets each run's VM up before harness: repos, dependencies (see below). A failure only shows in
   `<vm>`; the run goes on.
 - `run.sh` (or another single `run.*`): the lane run itself. It reads the prompts with `compc sop cat` and runs
   harness. Edit it only when `sop.env` and the prompts cannot do it: a broken one breaks every later run.
 - `worker.yaml`: `integrations`, `lane_env` (see below), the `sandbox` (image, cpu, memory, capabilities in build order, mounts, `egress_hosts`,
-  `build_egress_hosts`, `keep_seconds`), `timeout` (seconds a run may take), `reminders` and `connectors`. `integrations` lists your tenant's integration slugs: adding or removing one there pins or unpins its capabilities on push, and a developer approves any change ([integrations.md](integrations.md)). `compc self add-capability`, `remove-capability`, `add-integration`, `remove-integration` and `set-size` change most of it.
+  `build_egress_hosts`, `keep_seconds`), `timeout` (seconds a run may take), `reminders` and `connectors`. `integrations` lists your tenant's integration slugs: adding or removing one there adds or drops its capabilities on push, and a developer approves any change ([integrations.md](integrations.md)). `compc self add-capability`, `remove-capability`, `add-integration`, `remove-integration` and `set-size` change most of it.
   Its reminders are synced when the revision becomes current: added, changed and removed. Ones made with `compc reminders create`
   are never touched. `connectors` subscribe you to the tenant's inbound connectors, routing their events to your lanes ([connectors.md](connectors.md)); a developer approves
   any change to them; each names an inbound connector one of your integrations owns. An MCP server of your integrations
   failing with "a developer must reconnect it": tell the user ([mcp_connections.md](mcp_connections.md)).
 
 Anything else in the directory is not pushed.
+
+## Skills you learn
+
+Asked to remember how you did something ("save this as a skill"), write it as a skill of your own: a procedure in
+`skills/NAME/SKILL.md` of your files, NAME lowercase `a-z0-9_` and no capability skill's name, which it would replace. Each run writes your skills to `~/.harness/sop_skills/`:
+a new session loads them like capability skills, and a resumed one's message lists those added, changed or removed.
+
+```
+compc self edit                                  # then write ~/proposal/skills/NAME/SKILL.md
+compc self push                                  # a revision like any other change: approved when you may
+```
+
+- Draft it from what worked in this lane's transcript, not from memory: the steps that worked, not the dead ends.
+- Frontmatter: `name: NAME` and a `description` saying when to use it in one sentence ("Use when asked for the weekly
+  ops report"). The body: inputs, steps with exact commands, how to check it worked, and which steps need a person's
+  yes (sending, deleting, paying).
+- Keep it generic: names, channels and ids go in memory. Edit a skill that covers the task rather than adding another.
+- Not a skill: a one-off, an environment failure ("tool X was down"), a secret, a one-line rule (put that in memory or
+  your system prompt).
+- Extra files (templates, scripts) go beside `SKILL.md` and it says when to read them.
 
 ## Personas and lane env
 
@@ -183,7 +205,7 @@ create ([integrations.md](integrations.md)), in plain words, and never ask for a
 To change a capability, push your own copy as a tenant capability and use its version:
 
 ```
-compc capabilities search "python data"                   # capabilities you can pin, best match first
+compc capabilities search "python data"                   # capabilities you can add, best match first
 compc capabilities checkout platform:py_data@latest /tmp/py_data
 # edit; then raise "version" in /tmp/py_data/asset.json, e.g. "1" -> "2"
 compc capabilities push /tmp/py_data --to tenant:py_data    # prints tenant:py_data@2 pushed

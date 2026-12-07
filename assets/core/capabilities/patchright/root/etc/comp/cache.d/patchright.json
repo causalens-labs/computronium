@@ -2,15 +2,14 @@
   "caches": {
     "browser": {
       "max_bytes": "64MiB",
-      "before_save": ["patchright-cli", "stop"],
+      "before_save": ["patchright-cli", "save-cookies"],
       "roots": {
         "~/.chrome-profile": {
           "paths": {
             "Local State": "keep",
             "Default/Preferences": "keep",
             "Default/Secure Preferences": "keep",
-            "Default/Cookies*": "keep",
-            "Default/Network/Cookies*": "keep"
+            "cookies.json": "keep"
           }
         }
       }

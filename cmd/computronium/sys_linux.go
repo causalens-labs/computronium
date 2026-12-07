@@ -1,11 +1,8 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
-	"strconv"
-	"strings"
 	"syscall"
 )
 
@@ -13,24 +10,6 @@ import (
 func childAttr() *syscall.SysProcAttr {
 	//nolint:exhaustruct_v5 // dozens of process attributes meant to stay zero.
 	return &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
-}
-
-// memoryBytes is the host's total memory.
-func memoryBytes() (uint64, error) {
-	data, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
-		return 0, fmt.Errorf("read meminfo: %w", err)
-	}
-	for line := range strings.Lines(string(data)) {
-		if rest, ok := strings.CutPrefix(line, "MemTotal:"); ok {
-			kib, err := strconv.ParseUint(strings.TrimSuffix(strings.TrimSpace(rest), " kB"), 10, 64)
-			if err != nil {
-				return 0, fmt.Errorf("parse MemTotal: %w", err)
-			}
-			return kib << 10, nil
-		}
-	}
-	return 0, errors.New("no MemTotal in /proc/meminfo")
 }
 
 // checkHypervisor fails unless this user may open /dev/kvm, which smolvm needs.

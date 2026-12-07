@@ -64,6 +64,9 @@ func (m Manager) latestResumable(request Request) (id, reason string, err error)
 		return "", "none found", nil
 	case !sameJSON(config, request.ModelConfig):
 		return "", "started from another model", nil
+	// Lean changes the prompt and tools the conversation runs with, which a resume would keep.
+	case h.lean != request.Lean:
+		return "", "lean changed", nil
 	// A server added or gone needs a new session to reach the model.
 	case (request.CapabilityMCP || len(request.MCPServers) > 0) && !sameJSON(servers, wanted):
 		return "", "mcp servers changed", nil
@@ -82,6 +85,7 @@ func (m Manager) latestResumable(request Request) (id, reason string, err error)
 // sessionHead is a session with its last turn's facts.
 type sessionHead struct {
 	id, harness, cwd, harnessSessionID string
+	lean                               bool
 	lastActive                         time.Time
 	contextTokens                      *int64
 }
@@ -122,7 +126,7 @@ func (s Store) latestSession(request Request) (head sessionHead, found bool, err
 	if err != nil {
 		return head, false, fmt.Errorf("find latest session: %w", err)
 	}
-	head = sessionHead{id: row.ID, harness: row.Harness, cwd: row.Cwd, harnessSessionID: row.HarnessSessionID, lastActive: time.Time{}, contextTokens: nil}
+	head = sessionHead{id: row.ID, harness: row.Harness, cwd: row.Cwd, harnessSessionID: row.HarnessSessionID, lean: row.Lean, lastActive: time.Time{}, contextTokens: nil}
 	ended := row.StartedAt
 	if row.EndedAt.Valid {
 		ended = row.EndedAt.String

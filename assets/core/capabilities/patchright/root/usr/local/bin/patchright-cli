@@ -31,15 +31,21 @@ START_LOCK = Path(f"/tmp/patchright-cli-{UID}.lock")
 CDP_URL = "http://127.0.0.1:9222"
 PROFILE = str(Path.home() / ".chrome-profile")
 DOWNLOADS = Path.home() / "Downloads"
-IDLE_SECONDS = int(os.environ.get("PATCHRIGHT_CLI_IDLE_SECONDS", "1800"))
+# 0, the default, keeps Chrome until `stop` or the VM ends.
+IDLE_SECONDS = int(os.environ.get("PATCHRIGHT_CLI_IDLE_SECONDS", "0"))
+MAX_TABS = int(os.environ.get("PATCHRIGHT_CLI_MAX_TABS", "4"))
+# The real launcher: /usr/local/bin/google-chrome is the wrapper sending every other start to this Chrome.
+CHROME = "/opt/google/chrome/google-chrome"
 DAEMON_ARG = "__daemon__"
 
 HELP = """\
 Drives headed Google Chrome on $DISPLAY (the display service's :99) through Patchright, without automation leaks.
 Any command starts Chrome when it is not running: a daemon launches it with CDP on 127.0.0.1:9222 and the profile
-~/.chrome-profile, and keeps it between commands. The profile's cookies, session ones too, outlive the VM through Computronium's
-`browser` cache; its saved passwords, caches, localStorage and IndexedDB do not. `stop` closes Chrome; so does Chrome quitting or
-$PATCHRIGHT_CLI_IDLE_SECONDS (1800) idle. Commands act on the active tab; tabs a click opens become active.
+~/.chrome-profile, and keeps it across commands and runs while the VM lives. It is the VM's one Chrome: `google-chrome` and the
+desktop menu open windows in it. The profile's cookies, session ones too, outlive the VM through Computronium's `browser` cache
+(save-cookies); its saved passwords, caches, localStorage and IndexedDB do not. `stop` closes Chrome; so does Chrome quitting or,
+when set, $PATCHRIGHT_CLI_IDLE_SECONDS idle. Commands act on the active tab; tabs a click opens become active. Past
+$PATCHRIGHT_CLI_MAX_TABS (4) tabs, each command closes the oldest others.
 Files a page downloads, PDFs too, are saved to ~/Downloads; the command that started one prints `downloaded PATH`.
 
   patchright-cli open https://example.com
@@ -50,6 +56,7 @@ Files a page downloads, PDFs too, are saved to ~/Downloads; the command that sta
   patchright-cli fill e3 'hello'             # replace an input's value
   patchright-cli type 'hello' && patchright-cli press Enter
   patchright-cli screenshot                  # prints the PNG path
+  patchright-cli window                      # a window for a person on the display, in this same Chrome
   patchright-cli restart --profile /tmp/p    # Chrome again, here with a fresh profile
 """
 
@@ -65,8 +72,11 @@ class Browser:
         self.ctx = ctx
         self.profile = profile
         self.downloads: list[Download] = []
+        # Windows opened for a person (`window`), whose pages must not become the agent's active tab.
+        self.human_windows = 0
         # One fresh tab per start: the policy's RestoreOnStartup reopens old tabs only to keep session cookies.
         stale = ctx.pages
+        self._load_cookies()
         self.page = ctx.new_page()
         self.page.on("download", self._on_download)
         for page in stale:
@@ -74,8 +84,38 @@ class Browser:
         ctx.on("page", self._on_page)
 
     def _on_page(self, page: Page) -> None:
-        self.page = page
         page.on("download", self._on_download)
+        if self.human_windows:
+            self.human_windows -= 1
+            return
+        self.page = page
+
+    def _cookies_file(self) -> Path:
+        return Path(self.profile) / "cookies.json"
+
+    def _load_cookies(self) -> None:
+        """Restores the cookies save_cookies wrote, the cache's copy of them on a new VM."""
+        try:
+            cookies = json.loads(self._cookies_file().read_text())
+        except (OSError, ValueError):
+            return
+        now = time.time()
+        self.ctx.add_cookies([c for c in cookies if c.get("expires", -1) < 0 or c["expires"] > now])
+
+    def save_cookies(self) -> str:
+        """Writes every cookie, session ones too, to cookies.json: unlike Chrome's own DB it is complete and whole at once."""
+        cookies = self.ctx.cookies()
+        tmp = self._cookies_file().with_suffix(".tmp")
+        tmp.touch(mode=0o600)
+        tmp.write_text(json.dumps(cookies))
+        tmp.replace(self._cookies_file())
+        return f"saved {len(cookies)} cookies to {self._cookies_file()}"
+
+    def _trim_tabs(self) -> None:
+        """Closes the oldest tabs, never the active one, past MAX_TABS."""
+        active = self._active()
+        for page in [p for p in self.ctx.pages if p != active][: max(0, len(self.ctx.pages) - MAX_TABS)]:
+            page.close()
 
     def _on_download(self, download: Download) -> None:
         self.downloads.append(download)
@@ -140,7 +180,9 @@ class Browser:
         if cmd == "downloads":
             self._active().wait_for_timeout(1000)
             saved = self._save_downloads()
-        return "\n".join([*saved, self._run(cmd, args), *self._save_downloads()])
+        out = self._run(cmd, args)
+        self._trim_tabs()
+        return "\n".join([*saved, out, *self._save_downloads()])
 
     def _run(self, cmd: str, args: list[str]) -> str:
         match cmd, args:
@@ -203,9 +245,20 @@ class Browser:
             case "newtab", [*url]:
                 self.page = self.ctx.new_page()
                 return self.run("open", url) if url else "ok"
+            case "window", [*url]:
+                # A new window in this Chrome for a person on the display, sharing its profile and logins.
+                self.human_windows += 1
+                cdp = self.ctx.new_cdp_session(self._active())
+                try:
+                    cdp.send("Target.createTarget", {"url": url[0] if url else "about:blank", "newWindow": True})
+                finally:
+                    cdp.detach()
+                return "opened a window on the display"
             case "closetab", []:
                 self._active().close()
                 return page_line(self._active())
+            case "save-cookies", []:
+                return self.save_cookies()
             case "start", [*profile]:
                 if profile and profile[0] != self.profile:
                     raise ValueError(f"running with profile {self.profile}: use restart --profile {profile[0]}")
@@ -229,7 +282,7 @@ def launch_chrome(profile: str) -> subprocess.Popen[bytes]:
     # Chrome ignores the debugging port on its default profile dir, so the profile is always given.
     chrome = subprocess.Popen(
         [
-            "google-chrome",
+            CHROME,
             f"--user-data-dir={profile}",
             "--remote-debugging-port=9222",
             "--no-first-run",
@@ -282,7 +335,7 @@ def attach_and_answer(chrome: subprocess.Popen[bytes], profile: str) -> None:
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         server.bind(str(SOCKET))
         server.listen()
-        server.settimeout(IDLE_SECONDS)
+        server.settimeout(IDLE_SECONDS or None)
         try:
             while True:
                 try:
@@ -297,6 +350,7 @@ def attach_and_answer(chrome: subprocess.Popen[bytes], profile: str) -> None:
                             # Closed before answering, so a start right after finds the socket, port and profile free.
                             server.close()
                             SOCKET.unlink(missing_ok=True)
+                            save_cookies_quietly(browser, chrome)
                             quit_chrome(cdp, chrome)
                             close_chrome(chrome)
                             f.write(json.dumps({"ok": True, "out": "stopped"}))
@@ -320,7 +374,15 @@ def attach_and_answer(chrome: subprocess.Popen[bytes], profile: str) -> None:
         finally:
             server.close()
             SOCKET.unlink(missing_ok=True)
+            save_cookies_quietly(browser, chrome)
             quit_chrome(cdp, chrome)
+
+
+def save_cookies_quietly(browser: Browser, chrome: subprocess.Popen[bytes]) -> None:
+    """Saves cookies on the way out while Chrome still runs; a crashed one keeps the last save."""
+    if chrome.poll() is None:
+        with contextlib.suppress(Exception):
+            browser.save_cookies()
 
 
 def quit_chrome(cdp: CDPBrowser, chrome: subprocess.Popen[bytes]) -> None:
@@ -384,7 +446,8 @@ def request(cmd: str, args: list[str]) -> None:
     for attempt in range(2):
         s = s or connect()
         if s is None:
-            if cmd == "stop":
+            if cmd in ("stop", "save-cookies"):
+                # Chrome saved its cookies when it stopped, so save-cookies has nothing to add.
                 print("not running")
                 return
             # Serializes starts, so commands racing to start Chrome start one.
@@ -433,6 +496,10 @@ def parse() -> tuple[str, list[str]]:
     sub.add_parser("tab", help="make tab INDEX active").add_argument("index")
     sub.add_parser("newtab", help="open a tab, at URL when given, and make it active").add_argument("url", nargs="?")
     sub.add_parser("closetab", help="close the active tab")
+    sub.add_parser("window", help="open a window, at URL when given, for a person on the display; the active tab stays").add_argument(
+        "url", nargs="?"
+    )
+    sub.add_parser("save-cookies", help="write every cookie to the profile's cookies.json, for the browser cache; never starts Chrome")
     sub.add_parser("downloads", help="wait a second for downloads starting, save them, list ~/Downloads oldest first")
     for name, text in ("start", "start Chrome if it is not running"), ("restart", "close Chrome and start it again"):
         sub.add_parser(name, help=text).add_argument(
@@ -446,7 +513,7 @@ def parse() -> tuple[str, list[str]]:
         case "screenshot":
             path = os.path.abspath(a.path or f"/tmp/patchright-cli-{time.strftime('%Y%m%d-%H%M%S')}.png")
             return a.cmd, [path, "full" if a.full else "viewport"]
-        case "newtab":
+        case "newtab" | "window":
             return a.cmd, [a.url] if a.url else []
         case "start":
             return a.cmd, [os.path.abspath(a.profile)] if a.profile else []

@@ -13,19 +13,24 @@ compc workers get triage     # groups ready, image unbuilt -> queued -> building
 ```
 
 - The platform's default capabilities come first, then each `--capability REF@TAG`. A `--capability` with a default's
-  `scope:slug` (e.g. `platform:python@2`) replaces it. Each one's missing dependencies are pinned right before it.
+  `scope:slug` (e.g. `platform:python@2`) replaces it. Each one's missing dependencies are added right before it.
 - `--model PROVIDER/CLASS` (`--param NAME=VALUE`, `--harness H`) sets the SOP's `models.json` `default` and `sop.env`
-  `HARNESS`, grants the provider's secret and pins the provider's capabilities. Without it the worker runs the default
-  SOP's model. Create pins `sop.env`'s `platform:HARNESS@latest` unless a capability of that slug is pinned. A param or
+  `HARNESS`, grants the provider's secret and adds the provider's capabilities. Without it the worker runs the default
+  SOP's model. Create adds `sop.env`'s `platform:HARNESS@latest` unless a capability of that slug is there. A param or
   harness the class or provider does not take prints a `warning:`; the worker is created anyway.
 - Computronium's loop builds the image in the background. Lanes run only once it is `ready`.
-- Approving a revision builds again only when an image input changes: node, base image, pins or `build_egress_hosts`.
+- Approving a revision builds again only when an image input changes: node, base image, capability refs or
+  `build_egress_hosts`. A build names the versions refs' tags point at when it starts, so a moved tag needs
+  `compc workers rebuild-image`; it refuses a tenant version no developer reviewed (`compc capabilities review`).
   A cpu, memory, disk or slots change alone resizes the image on its node without a build, once running lane runs end;
   kept VMs keep their old size until replaced. Secrets, SOP files (`setup.sh`, prompts), mounts and `egress_hosts`
   reach each lane run at its start, so changing them never rebuilds.
-- A failed build is not retried by itself. `compc workers rebuild-image triage` (the worker page's Rebuild image)
-  builds again from the current revision with the same inputs, e.g. after a fix outside the revision, a moved base
-  image tag, a Computronium deploy, or a secret an `install.sh` reads. It waits for running lane runs, and new ones wait for it.
+- A failed build is not retried by itself. `compc workers rebuild-image triage` (Rebuild image on the worker or About
+  page; a human member who may use the worker or a developer may run it, a member worker may not) builds again from the current revision with the same inputs, e.g. after a fix outside the revision, a moved base
+  image tag, a Computronium deploy, or a secret an `install.sh` reads. Running lane runs keep their image, and new ones
+  start on the last built image until the new one is built. Moving or deleting a tag the image's refs name, or a
+  Computronium deploy that changes the runtime, marks it out of date; `compc workers get triage` shows why, and only a
+  rebuild clears it.
 - `compc workers clone triage --slug triage2` (the worker page's Clone worker) copies a worker's current revision
   (same pins), flags and memory, not its threads or lanes. The clone builds its own image.
 
@@ -40,7 +45,7 @@ each run.
 
 A capability's manifest hints at the hosts it reaches, which `compc capabilities get REF@TAG` shows. When a list is
 restricted, `compc workers create` and `compc self add-capability` print the hosts it leaves out, and a revision warns
-of each host its pinned capabilities reach outside its lists (with its secrets' hosts). Nothing is added for you.
+of each host its capabilities reach outside its lists (with its secrets' hosts). Nothing is added for you.
 
 Secrets come from integrations ([integrations.md](integrations.md)): approving a revision grants every secret its
 `integrations` own, and its model provider's. A secret's kind is fixed at create. A worker never reads a

@@ -320,7 +320,7 @@ func (m Manager) runTurn(ctx context.Context, session Session, message string, h
 	session.Turns = append(session.Turns, Turn{
 		InactivityLimit: limits.Inactivity, RuntimeLimit: limits.Runtime,
 		Status: StatusRunning, StartedAt: now, EndedAt: nil, ExitCode: nil,
-		Items: []Item{{Type: ItemUser, At: now, Text: message, Tool: nil, Usage: nil, Error: nil, Truncated: nil}}, Result: "", Usage: nil, ContextTokens: nil, Error: nil,
+		Items: []Item{{Type: ItemUser, At: now, Text: message, Tool: nil, Usage: nil, Error: nil, Truncated: nil, Parent: ""}}, Result: "", Usage: nil, ContextTokens: nil, Error: nil,
 	})
 	session.Status, session.Error = StatusRunning, nil
 	if err := m.Store.write(session); err != nil { //nolint:contextcheck // SQLite waits are bounded.
@@ -350,7 +350,7 @@ func (m Manager) runTurn(ctx context.Context, session Session, message string, h
 	status, turnErr := outcome(session, runErr, exitCode, p, stderr)
 	if timeout, ok := errors.AsType[*timeoutError](runErr); ok {
 		status, turnErr = StatusTimedOut, &Error{Message: timeout.Error(), Retriable: true}
-		t.Items = append(t.Items, Item{Type: ItemSystem, At: time.Now().UTC(), Text: timeout.Error(), Tool: nil, Usage: nil, Error: nil, Truncated: nil})
+		t.Items = append(t.Items, Item{Type: ItemSystem, At: time.Now().UTC(), Text: timeout.Error(), Tool: nil, Usage: nil, Error: nil, Truncated: nil, Parent: ""})
 	} else if errors.Is(runErr, errCancelled) {
 		status, turnErr = StatusCancelled, nil
 	}
@@ -387,10 +387,10 @@ func endEvents(events func(Item), t Turn) {
 	}
 	at := time.Now().UTC()
 	if t.Usage != nil {
-		events(Item{Type: trace.TypeUsage, At: at, Text: "", Tool: nil, Usage: t.Usage, Error: nil, Truncated: nil})
+		events(Item{Type: trace.TypeUsage, At: at, Text: "", Tool: nil, Usage: t.Usage, Error: nil, Truncated: nil, Parent: ""})
 	}
 	if t.Error != nil {
-		events(Item{Type: trace.TypeError, At: at, Text: "", Tool: nil, Usage: nil, Error: t.Error, Truncated: nil})
+		events(Item{Type: trace.TypeError, At: at, Text: "", Tool: nil, Usage: nil, Error: t.Error, Truncated: nil, Parent: ""})
 	}
 }
 

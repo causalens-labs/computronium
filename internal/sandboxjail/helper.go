@@ -1,7 +1,8 @@
 // Package sandboxjail is the mock launcher's privileged helper: it extracts OCI images into root dirs and runs commands
-// chrooted into them in fresh user, mount and pid namespaces, and Enter runs a command in a running jail, as smolvm's exec
+// pivoted into them in fresh user, mount and pid namespaces, and Enter runs a command in a running jail, as smolvm's exec
 // does in a VM. It stands in for a VM in tests; it is no security boundary.
-// The helper is the calling binary itself, re-executed as root (sudo -n unless already root) in a hidden mode.
+// The helper is the calling binary itself, re-executed as root in a hidden mode: directly when root, else as root of a
+// user namespace mapping this user and its /etc/subuid range (newuidmap, the rootless_jails capability), else sudo -n.
 package sandboxjail
 
 import (
@@ -27,6 +28,9 @@ const (
 	modeWait  = "_sandboxjail-wait"
 	modeInit  = "_sandboxjail-init"
 	modeEnter = "_sandboxjail-enter"
+	// modeRoot runs the rest of its arguments as root of a fresh user namespace over this user's subordinate ids.
+	modeRoot   = "_sandboxjail-root"
+	modeMapped = "_sandboxjail-mapped"
 )
 
 // exitSetup is the helper's exit code when the jail itself failed, as opposed to its command.
@@ -35,7 +39,7 @@ const exitSetup = 125
 // spec is one jail run, passed as a JSON argument through every re-exec; it holds no secrets.
 type spec struct {
 	Root string `json:"root"`
-	// Input is where jail-init writes the input, root-only, after chroot.
+	// Input is where jail-init writes the input, root-only, after pivoting into the root.
 	Input    string   `json:"input,omitempty"`
 	OnCancel []string `json:"on_cancel,omitempty"`
 	Argv     []string `json:"argv"`
@@ -50,6 +54,12 @@ func fail(mode string, err error) int {
 // Main runs the helper mode args name and reports whether they named one; binaries (and test mains) that serve as the
 // helper call it first.
 func Main(args []string) (int, bool) {
+	if len(args) >= 2 && args[0] == modeRoot {
+		return asRoot(args[1:]), true
+	}
+	if len(args) >= 2 && args[0] == modeMapped {
+		return mapped(args[1:]), true
+	}
 	if len(args) != 2 && (len(args) != 3 || args[0] != modeFetch) {
 		return 0, false
 	}
@@ -75,15 +85,26 @@ func Main(args []string) (int, bool) {
 type Helper struct {
 	bin    string
 	prefix []string
+	// enterPrefix runs Enter: rootless, this user owns the jail's namespaces already, and a fresh one could not join them.
+	enterPrefix []string
+	// Rootless is whether root is a user namespace's over this user's subordinate ids rather than the host's.
+	Rootless bool
 }
 
-// NewHelper checks that bin can run as root (being root, or through sudo -n) and that util-linux unshare is there.
+// NewHelper checks that bin can run as root (being root, rootless through newuidmap, or through sudo -n) and that
+// util-linux unshare is there.
 func NewHelper(ctx context.Context, bin string) (*Helper, error) {
-	h := &Helper{bin: bin, prefix: nil}
+	h := &Helper{bin: bin, prefix: nil, enterPrefix: nil, Rootless: false}
 	if os.Geteuid() != 0 {
-		h.prefix = []string{"sudo", "-n"}
-		if out, err := exec.CommandContext(ctx, "sudo", "-n", "true").CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("the mock launcher needs root or passwordless sudo: %s: %w", bytes.TrimSpace(out), err)
+		rootlessErr := CanRootless()
+		if rootlessErr == nil {
+			h.prefix, h.Rootless = []string{bin, modeRoot}, true
+		} else {
+			h.prefix, h.enterPrefix = []string{"sudo", "-n"}, []string{"sudo", "-n"}
+			if out, err := exec.CommandContext(ctx, "sudo", "-n", "true").CombinedOutput(); err != nil {
+				return nil, fmt.Errorf("the mock launcher needs root, the rootless_jails capability (%w) or passwordless sudo: %s: %w",
+					rootlessErr, bytes.TrimSpace(out), err)
+			}
 		}
 	}
 	if _, err := exec.LookPath("unshare"); err != nil {
@@ -94,14 +115,18 @@ func NewHelper(ctx context.Context, bin string) (*Helper, error) {
 
 // command runs argv as root.
 func (h *Helper) command(ctx context.Context, argv ...string) *exec.Cmd {
-	argv = append(append([]string(nil), h.prefix...), argv...)
+	return h.commandWith(ctx, h.prefix, argv...)
+}
+
+func (h *Helper) commandWith(ctx context.Context, prefix []string, argv ...string) *exec.Cmd {
+	argv = append(append([]string(nil), prefix...), argv...)
 	return exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- the helper and file tools, with the launcher's paths.
 }
 
 // run runs argv as root, its output to log (nil discards it), and returns stdout; errors name it what.
 func (h *Helper) run(ctx context.Context, log io.Writer, what string, argv ...string) ([]byte, error) {
 	cmd := h.command(ctx, argv...)
-	// sudo relays SIGTERM but not SIGKILL; WaitDelay bounds Wait if the tool ignores it.
+	// sudo and modeRoot relay SIGTERM but not SIGKILL; WaitDelay bounds Wait if the tool ignores it.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 10 * time.Second
 	var stdout, stderr bytes.Buffer
@@ -159,7 +184,7 @@ type Run struct {
 	Stdout, Stderr io.Writer
 }
 
-// Jail runs r.Argv as root chrooted into r.Root; ctx ending kills everything in the jail. The error is an
+// Jail runs r.Argv as root pivoted into r.Root; ctx ending kills everything in the jail. The error is an
 // *exec.ExitError when the command, or the jail's setup (exit 125), failed.
 func (h *Helper) Jail(ctx context.Context, r Run) error {
 	arg, err := json.Marshal(spec{Root: r.Root, Input: r.InputPath, OnCancel: r.OnCancel, Argv: r.Argv})
@@ -212,5 +237,5 @@ func (h *Helper) Enter(ctx context.Context, root string, argv ...string) (*exec.
 	if err != nil {
 		return nil, fmt.Errorf("encode enter spec: %w", err)
 	}
-	return h.command(ctx, h.bin, modeEnter, string(arg)), nil
+	return h.commandWith(ctx, h.enterPrefix, h.bin, modeEnter, string(arg)), nil
 }

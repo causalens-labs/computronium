@@ -59,9 +59,11 @@ root.
 curl -fsSL https://computronium.causalens.com/install.sh | sh
 ```
 
-[`install.sh`](install.sh) unpacks a release package into `~/computronium/app` and starts the launcher, which asks a
-few questions the first time it runs. If you already have an install, its data is kept. Packages for each platform will
-be on the [releases](https://github.com/causalens-labs/computronium/releases) page.
+[`install.sh`](install.sh) downloads the latest package for your platform from the
+[releases](https://github.com/causalens-labs/computronium/releases) page and checks it against the release's signed
+`SHA256SUMS` (with `ssh-keygen`, so you need OpenSSH 8.1 or later). It unpacks the package into `~/computronium/app`
+and starts the launcher, which asks a few questions the first time it runs. If you already have an install, its data
+is kept.
 
 ## What's in this repo
 

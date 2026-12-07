@@ -112,6 +112,7 @@ func registerRoutes(api huma.API, s *Service) {
 	huma.Get(api, "/api/commands/{id}/logs/{phase}/{stream}", s.getLog, op("get-command-log", 0), plainText)
 	huma.Get(api, "/api/commands/{id}/connect", s.connectCommand, op("connect-command", http.StatusSwitchingProtocols), connectOp)
 
+	huma.Get(api, "/api/vms", s.listVMs, op("list-vms", 0))
 	huma.Get(api, "/api/sandboxes", s.listSandboxes, op("list-sandboxes", 0))
 	huma.Delete(api, "/api/sandboxes/{id}", s.evictSandbox, op("evict-sandbox", http.StatusAccepted))
 }

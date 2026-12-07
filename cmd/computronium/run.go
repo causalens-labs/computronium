@@ -9,10 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -94,11 +92,6 @@ func run(ctx context.Context, dir string) error {
 	if err = initPostgres(ctx, bundle, filepath.Join(dir, "postgres"), env[keyPGPassword], filepath.Join(logs, "postgres.log")); err != nil {
 		return err
 	}
-	capacity, err := hostCapacity(dir)
-	if err != nil {
-		return err
-	}
-
 	defer deleteVMs(ctx, bundle, filepath.Join(dir, "sandbox", "home"))
 	s := &supervisor{logs: logs, run: runDir, procs: nil, timing: defaultTiming}
 	defer s.stop()
@@ -111,7 +104,7 @@ func run(ctx context.Context, dir string) error {
 	if err = ensureDatabases(ctx, env[keyPGPassword], map[string]string{"compc": env[keyCompcDB], "satchelfs": env[keyStoreDB]}); err != nil {
 		return err
 	}
-	for _, c := range services(bundle, dir, env, capacity) {
+	for _, c := range services(bundle, dir, env) {
 		if err = s.start(ctx, c); err != nil {
 			return err
 		}
@@ -161,7 +154,7 @@ func firstSetup(ctx context.Context, bundle string, env map[string]string, a *an
 }
 
 // services are satchelfs and sandbox, then compc, which needs both.
-func services(bundle, dir string, env map[string]string, c capacity) []child {
+func services(bundle, dir string, env map[string]string) []child {
 	bin := func(name string) string { return filepath.Join(bundle, "bin", name) }
 	addr := func(port int) string { return "127.0.0.1:" + strconv.Itoa(port) }
 	return []child{
@@ -170,14 +163,12 @@ func services(bundle, dir string, env map[string]string, c capacity) []child {
 			"SATCHELFS_DATA_DIR=" + filepath.Join(dir, "satchelfs"), "SATCHELFS_ADMIN_TOKEN=" + env[keyStoreToken],
 		}},
 		// Its own HOME keeps smolvm's machine registry and pack extractions in the state dir; virtio-net gives VMs the gateway.
-		{name: "sandbox_service", addr: addr(portSandbox), argv: []string{bin("sandbox_service")}, ready: httpReady("http://" + addr(portSandbox) + "/readyz"), live: httpReady("http://" + addr(portSandbox) + "/livez"), env: []string{
+		{name: "sandbox_service", addr: addr(portSandbox), argv: []string{bin("sandbox_service")}, ready: httpReady("http://" + addr(portSandbox) + "/readyz"), live: httpReady("http://" + addr(portSandbox) + "/livez"), env: append([]string{
 			"HOME=" + filepath.Join(dir, "sandbox", "home"),
 			"SANDBOX_LISTEN_ADDR=" + addr(portSandbox), "SANDBOX_DATA_DIR=" + filepath.Join(dir, "sandbox", "data"),
 			"SANDBOX_ADMIN_TOKEN=" + env[keySandboxToken], "SANDBOX_SMOLVM_BIN=" + filepath.Join(bundle, "smolvm", "smolvm"),
 			"SANDBOX_AGENT_BIN=" + filepath.Join(bundle, "guest", "sandbox_agent"), "SANDBOX_SMOLVM_NET_BACKEND=virtio-net",
-			"SANDBOX_CAPACITY_CPU=" + strconv.FormatInt(c.cpu, 10), "SANDBOX_CAPACITY_MEMORY_MIB=" + strconv.FormatInt(c.memoryMiB, 10),
-			"SANDBOX_CAPACITY_DISK_GIB=" + strconv.FormatInt(c.diskGiB, 10),
-		}},
+		}, sandboxCapacity(env)...)},
 		// Guests get compc's and satchelfs' loopback URLs with the gateway as host.
 		{name: "compc_service", addr: net.JoinHostPort(env[keyListen], strconv.Itoa(portCompc)), argv: []string{bin("compc_service")}, ready: httpReady(compcURL + "/readyz"), live: httpReady(compcURL + "/livez"), env: []string{
 			"DATABASE_URL=" + pgURL("compc", env[keyCompcDB], "compc"), "COMPC_LISTEN_ADDR=" + net.JoinHostPort(env[keyListen], strconv.Itoa(portCompc)),
@@ -216,19 +207,6 @@ func deleteVMs(ctx context.Context, bundle, home string) {
 	if err != nil {
 		say("warning: delete the VMs: %v", err)
 	}
-}
-
-// hostCapacity sizes sandbox_service from this host and the state dir's disk.
-func hostCapacity(dir string) (capacity, error) {
-	memory, err := memoryBytes()
-	if err != nil {
-		return capacity{}, err
-	}
-	var st syscall.Statfs_t
-	if err = syscall.Statfs(dir, &st); err != nil {
-		return capacity{}, fmt.Errorf("statfs %s: %w", dir, err)
-	}
-	return halfOf(runtime.NumCPU(), memory, st.Bavail*uint64(st.Bsize)), nil // #nosec G115 -- block size is positive.
 }
 
 // printReady says where the UI, logs and CLI credentials are, and after the first run where a model's key and provider go.

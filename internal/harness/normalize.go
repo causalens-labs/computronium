@@ -40,7 +40,7 @@ func (t tools) upsert(at time.Time, call ToolCall) {
 	if call.ID != "" {
 		t.index[call.ID] = len(t.p.items)
 	}
-	t.p.items = append(t.p.items, Item{Type: ItemTool, At: at, Text: "", Tool: &call, Usage: nil, Error: nil, Truncated: nil})
+	t.p.items = append(t.p.items, Item{Type: ItemTool, At: at, Text: "", Tool: &call, Usage: nil, Error: nil, Truncated: nil, Parent: ""})
 }
 
 func (t tools) finish(at time.Time, id, output string, isError bool) {
@@ -165,7 +165,7 @@ func (lp *lineParser) emit() {
 			return false
 		}
 		result := ToolCall{ID: call.ID, Name: call.Name, Input: nil, Output: call.Output, IsError: call.IsError, EndedAt: call.EndedAt}
-		lp.sink(Item{Type: ItemTool, At: call.EndedAt, Text: "", Tool: &result, Usage: nil, Error: nil, Truncated: nil})
+		lp.sink(Item{Type: ItemTool, At: call.EndedAt, Text: "", Tool: &result, Usage: nil, Error: nil, Truncated: nil, Parent: lp.p.items[i].Parent})
 		return true
 	})
 }
@@ -213,9 +213,10 @@ func parseClaude(at time.Time, line []byte, p *parsed, t tools) {
 	if event.SessionID != "" {
 		p.harnessSessionID = event.SessionID
 	}
-	// Subagent messages are intentionally bypassed: the conversation shows only the Task call that spawned them.
-	if event.ParentToolUseID != "" {
-		return
+	// A subagent's messages carry the id of the Agent call that spawned it, which its items keep as their parent.
+	subagent := event.ParentToolUseID
+	if subagent != "" {
+		defer markParent(p, len(p.items), subagent)
 	}
 	var blocks []claudeBlock
 	if event.Type == "assistant" || event.Type == "user" {
@@ -226,15 +227,15 @@ func parseClaude(at time.Time, line []byte, p *parsed, t tools) {
 	}
 	switch event.Type {
 	case "assistant":
-		// The last model call's usage is the context the next call starts from.
-		if u := event.Message.Usage; u != nil {
+		// The last model call's usage is the context the next call starts from; a subagent's is its own context.
+		if u := event.Message.Usage; u != nil && subagent == "" {
 			p.context = u.InputTokens + u.CacheCreationTokens + u.CacheReadTokens + u.OutputTokens
 		}
 		for _, b := range blocks {
 			switch b.Type {
 			case "text":
 				if strings.TrimSpace(b.Text) != "" {
-					p.items = append(p.items, Item{Type: ItemAssistant, At: at, Text: b.Text, Tool: nil, Usage: nil, Error: nil, Truncated: nil})
+					p.items = append(p.items, Item{Type: ItemAssistant, At: at, Text: b.Text, Tool: nil, Usage: nil, Error: nil, Truncated: nil, Parent: ""})
 				}
 			case "tool_use":
 				t.upsert(at, ToolCall{ID: b.ID, Name: b.Name, Input: b.Input, Output: "", IsError: false, EndedAt: time.Time{}})
@@ -264,6 +265,13 @@ func parseClaude(at time.Time, line []byte, p *parsed, t tools) {
 			}
 			p.err = &Error{Message: msg, Retriable: retriable(status, msg)}
 		}
+	}
+}
+
+// markParent sets parent on the items from index from on, the ones the current event added.
+func markParent(p *parsed, from int, parent string) {
+	for i := from; i < len(p.items); i++ {
+		p.items[i].Parent = parent
 	}
 }
 
@@ -361,7 +369,7 @@ func codexItemEvent(at time.Time, completed bool, item codexItem, raw json.RawMe
 	case "agent_message":
 		// An empty message, a turn that chose to say nothing, is no message to post.
 		if completed && strings.TrimSpace(item.Text) != "" {
-			p.items = append(p.items, Item{Type: ItemAssistant, At: at, Text: item.Text, Tool: nil, Usage: nil, Error: nil, Truncated: nil})
+			p.items = append(p.items, Item{Type: ItemAssistant, At: at, Text: item.Text, Tool: nil, Usage: nil, Error: nil, Truncated: nil, Parent: ""})
 			p.result = item.Text
 		}
 	case "reasoning", "error", "todo_list", "user_message":
@@ -465,9 +473,9 @@ func parsePi(at time.Time, line []byte, p *parsed, t tools) {
 			switch {
 			// A redacted block's thinking is pi's placeholder, not the model's.
 			case c.Type == "thinking" && !c.Redacted && strings.TrimSpace(c.Thinking) != "":
-				p.items = append(p.items, Item{Type: ItemThinking, At: at, Text: c.Thinking, Tool: nil, Usage: nil, Error: nil, Truncated: nil})
+				p.items = append(p.items, Item{Type: ItemThinking, At: at, Text: c.Thinking, Tool: nil, Usage: nil, Error: nil, Truncated: nil, Parent: ""})
 			case c.Type == "text" && strings.TrimSpace(c.Text) != "":
-				p.items = append(p.items, Item{Type: ItemAssistant, At: at, Text: c.Text, Tool: nil, Usage: nil, Error: nil, Truncated: nil})
+				p.items = append(p.items, Item{Type: ItemAssistant, At: at, Text: c.Text, Tool: nil, Usage: nil, Error: nil, Truncated: nil, Parent: ""})
 				texts = append(texts, c.Text)
 			case c.Type == "toolCall":
 				t.upsert(at, ToolCall{ID: c.ID, Name: c.Name, Input: c.Arguments, Output: "", IsError: false, EndedAt: time.Time{}})
@@ -571,14 +579,14 @@ func parseOpencode(at time.Time, line []byte, p *parsed, t tools) {
 		p.result = ""
 	case "text":
 		if strings.TrimSpace(part.Text) != "" {
-			p.items = append(p.items, Item{Type: ItemAssistant, At: at, Text: part.Text, Tool: nil, Usage: nil, Error: nil, Truncated: nil})
+			p.items = append(p.items, Item{Type: ItemAssistant, At: at, Text: part.Text, Tool: nil, Usage: nil, Error: nil, Truncated: nil, Parent: ""})
 			// The result is the last step's text parts, joined like pi's.
 			p.result = strings.TrimPrefix(p.result+"\n"+part.Text, "\n")
 		}
 	case "reasoning":
 		// --thinking emits each reasoning block once finished.
 		if strings.TrimSpace(part.Text) != "" {
-			p.items = append(p.items, Item{Type: ItemThinking, At: at, Text: part.Text, Tool: nil, Usage: nil, Error: nil, Truncated: nil})
+			p.items = append(p.items, Item{Type: ItemThinking, At: at, Text: part.Text, Tool: nil, Usage: nil, Error: nil, Truncated: nil, Parent: ""})
 		}
 	case "tool_use":
 		output := part.State.Output

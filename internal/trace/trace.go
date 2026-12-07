@@ -37,6 +37,8 @@ type Element struct {
 	Error *Error    `json:"error,omitempty"`
 	// Truncated maps a field Trim shortened ("text", "tool.output", "error.message") to its original size in bytes.
 	Truncated map[string]int `json:"truncated,omitempty"`
+	// Parent is the id of the tool call that spawned the subagent which produced the element, empty for the agent's own.
+	Parent string `json:"parent,omitempty"`
 }
 
 // ToolCall is a tool invocation; Output stays empty until the tool finishes.

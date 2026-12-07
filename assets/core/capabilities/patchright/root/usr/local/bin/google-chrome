@@ -1,0 +1,10 @@
+#!/bin/sh
+# The VM's one Chrome is patchright-cli's: any other start opens a window there instead, so its profile and logins are the only ones.
+# Flags are dropped; the first URL, if any, opens in the window.
+for arg; do
+  case "$arg" in
+    -*) echo "google-chrome: opening a window in patchright-cli's Chrome; ignoring $arg" >&2 ;;
+    *) exec patchright-cli window "$arg" ;;
+  esac
+done
+exec patchright-cli window

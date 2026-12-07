@@ -73,6 +73,8 @@ output-options:
     - connect-node
     - disconnect-node
     - list-tenant-nodes
+    - list-node-vms
+    - list-tenant-node-vms
     - get-tenant-node
     - list-bucket-groups
     - create-bucket-group

@@ -27,7 +27,7 @@ compc models providers delete gemini                                  # with its
 JSON` sets the whole extra, e.g.
 `{"base_url": "...", "api_key_env": "...", "compat": {...}, "context_window": N, "max_tokens": N}` with pi's compat
 object for a server it needs it for, and the model's limits (default pi's 128000 and 16384). `--capability REF@TAG`
-(repeatable) names a capability a worker picking one of its models gets pinned, e.g. a gateway's hosts and CA.
+(repeatable) names a capability a worker picking one of its models gets added, e.g. a gateway's hosts and CA.
 
 | type | keys it reads | native harness |
 | --- | --- | --- |
@@ -63,8 +63,8 @@ compc workers create triage ... --model platform:local/Qwen3.8-27B --harness pi
 ```
 
 `--param NAME=VALUE` is one of the class's parameters: a choice, or a number within its range. Computronium writes the model
-(with `provider_ref`, the provider's REF), grants the provider's secret and pins `platform:HARNESS@latest` and the
-provider's capabilities unless a capability of that slug is pinned. Old pins and grants stay. A param or harness the
+(with `provider_ref`, the provider's REF), grants the provider's secret and adds `platform:HARNESS@latest` and the
+provider's capabilities unless a capability of that slug is there. Old capabilities and grants stay. A param or harness the
 class or provider does not take is a warning: harness tries it anyway. An unknown provider or class is an error.
 
 ## Harness auth

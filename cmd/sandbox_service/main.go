@@ -35,7 +35,7 @@ type config struct {
 	CapacityCPU       int64         `env:"SANDBOX_CAPACITY_CPU,required"               help:"vCPUs running builds and commands and idle kept VMs may use together; bounds each image's cpu x replicas. Queued work stops idle kept VMs, least recently used first, to fit"`
 	CapacityMemoryMiB int64         `env:"SANDBOX_CAPACITY_MEMORY_MIB,required"        help:"Memory in MiB running builds and commands and idle kept VMs may use together"`
 	CapacityDiskGiB   int64         `env:"SANDBOX_CAPACITY_DISK_GIB,required"          help:"VM storage disk in GiB running builds and commands and idle or stopped kept VMs may use together; packs are not counted"`
-	Launcher          string        `env:"SANDBOX_LAUNCHER"                            envDefault:"smolvm" help:"smolvm; mock: runs builds and commands chrooted into the image's root dir in user, mount and pid namespaces, as root or with sudo -n, for e2e tests where VMs cannot nest; or process: runs them on the host with no isolation, for tests and local dev only"`
+	Launcher          string        `env:"SANDBOX_LAUNCHER"                            envDefault:"smolvm" help:"smolvm; mock: runs builds and commands pivoted into the image's root dir in user, mount and pid namespaces, as root, rootless (rootless_jails capability) or with sudo -n, for e2e tests where VMs cannot nest; or process: runs them on the host with no isolation, for tests and local dev only"`
 	SmolvmBin         string        `env:"SANDBOX_SMOLVM_BIN"                          envDefault:"smolvm" help:"smolvm CLI"`
 	NetBackend        string        `env:"SANDBOX_SMOLVM_NET_BACKEND"                  help:"smolvm --net-backend of every VM, e.g. virtio-net, on which VMs reach the host's loopback at the gateway 100.96.0.1; empty is smolvm's choice (tsi for unrestricted egress)"`
 	AgentBin          string        `env:"SANDBOX_AGENT_BIN"                           help:"sandbox_agent binary built for the guest (statically linked), installed into every image (smolvm and mock launchers)"`
@@ -122,6 +122,7 @@ func newLauncher(ctx context.Context, cfg config, logger *slog.Logger) (sandboxa
 		if err != nil {
 			return nil, err
 		}
+		logger.Info("mock launcher jails", "rootless", helper.Rootless)
 		return sandboxapi.NewMockLauncher(sandboxapi.MockConfig{Helper: helper, AgentBin: cfg.AgentBin, Dir: cfg.DataDir, Logger: logger})
 	case "process":
 		logger.Warn("SANDBOX_LAUNCHER=process: builds and commands run on this host with no isolation; tests and local dev only")

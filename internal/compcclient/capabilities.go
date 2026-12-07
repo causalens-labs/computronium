@@ -154,6 +154,11 @@ func (c *Client) SetCapabilityTag(ctx context.Context, r CapabilityRef, tag, fro
 	return call[CapabilityVersion](ctx, c, http.MethodPut, r.path("tags", tag), SetTagBody{From: from})
 }
 
+// ReviewCapabilityVersion marks the version tag names reviewed, so workers may approve their own revisions pinning it (developer).
+func (c *Client) ReviewCapabilityVersion(ctx context.Context, r CapabilityRef, tag string) (CapabilityVersion, error) {
+	return call[CapabilityVersion](ctx, c, http.MethodPost, r.path("versions", tag, "review"), nil)
+}
+
 // DeleteCapabilityTag removes a tag; its version goes too when no tag is left and no revision pins it.
 func (c *Client) DeleteCapabilityTag(ctx context.Context, r CapabilityRef, tag string) error {
 	return c.do(ctx, http.MethodDelete, r.path("tags", tag), nil, nil)

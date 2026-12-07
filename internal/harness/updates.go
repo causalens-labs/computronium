@@ -125,7 +125,7 @@ func (m Manager) checkUpdates(ctx context.Context, id string, stop bool) (string
 	if out == "" || stop {
 		return out, nil
 	}
-	line, err := json.Marshal(Item{Type: ItemUser, At: time.Now().UTC(), Text: out, Tool: nil, Usage: nil, Error: nil, Truncated: nil})
+	line, err := json.Marshal(Item{Type: ItemUser, At: time.Now().UTC(), Text: out, Tool: nil, Usage: nil, Error: nil, Truncated: nil, Parent: ""})
 	if err != nil {
 		return "", fmt.Errorf("encode delivered update: %w", err)
 	}

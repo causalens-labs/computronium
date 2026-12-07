@@ -114,7 +114,7 @@ compc integrations list                   # your tenant's services: capabilities
 compc self add-integration github         # all its pieces at once; integrations.md says when
 compc capabilities search python          # the capabilities add-capability takes, best match first
 compc self add-capability py_data         # @latest by default; adds what it depends on
-compc self remove-capability py_data      # unpins it; what it brought stays
+compc self remove-capability py_data      # drops it; what it brought stays
 compc self set-size --memory-mib 4096     # cpu, memory or disk; only the flags you pass change
 compc self edit                           # your files into ~/proposal, to edit prompts, run.sh, setup.sh or worker.yaml
 compc self diff                           # what your edits in ~/proposal change
@@ -134,7 +134,8 @@ yourself. Search rather than list them all.
 
 In `~/proposal`, `prompts/system_PERSONA.md` is your system prompt, `prompts/message_PERSONA.md` each run's message
 and `prompts/resume_PERSONA.md` the message of a run resuming its session, for the lane's persona (`PERSONA` in
-`sop.env`, `default` unless the thread picks another); `{{sh: CMD}}` in them becomes CMD's output at each run.
+`sop.env`, `default` unless the thread picks another); `{{sh: CMD}}` in them becomes CMD's output at each run. Asked
+to remember a procedure as a skill: `skills/NAME/SKILL.md` there, as `self_edit.md`'s "Skills you learn" says.
 
 Each change ends with `revision N is current` (done, from your next run on) or `revision N proposed: REASON`. Your reply
 is one line: what changed, N and which, e.g. "Effort is now high: revision 4, current from my next run" or "Added

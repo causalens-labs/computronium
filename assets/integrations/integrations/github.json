@@ -9,7 +9,8 @@
       "kind": "credential",
       "hosts": [
         "api.github.com",
-        "github.com"
+        "github.com",
+        "uploads.github.com"
       ],
       "keys": [
         "GH_TOKEN"

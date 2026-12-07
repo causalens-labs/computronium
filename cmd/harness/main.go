@@ -203,14 +203,14 @@ dir's model.json), so its later turns run as it started, except the effort: a re
 --resume-latest resumes the newest session in the store (by creation) matching the harness, model (after --models) and
 model_config given, when the policy allows, else starts a new session from this run's own --harness/--model/--system-prompt/--skills/--lean/--effort/--cwd. A
 session qualifies when it has a harness conversation to continue, matches --harness and --model when
-given, its saved claude transcript still exists and, with --capability-mcp, it runs the MCP servers a new one would. --resume-max-context TOKENS refuses a session whose latest turn's
+given, was started with --lean exactly when this run is, its saved claude transcript still exists and, with --capability-mcp, it runs the MCP servers a new one would. --resume-max-context TOKENS refuses a session whose latest turn's
 context_tokens is above it (unset or 0: no limit; unrecorded never blocks), and --resume-max-age DURATION one whose latest
 turn ended longer ago (unset: no limit). context_tokens is the context window use after the turn, reported by claude, pi and
 opencode and estimated for codex. A resumed run ignores the new-session flags but --effort (or the --models effort param),
 which it runs at when set, runs the session as it was otherwise and takes --resume-message as its
 message, else MESSAGE; a new session takes MESSAGE only, so --resume-message alone suffices when resuming is certain. --template
 expands only the message used. One JSON log line on stderr says "resuming session" or "starting new session" and why (none found, no conversation,
-transcript missing, mcp servers changed, too large, too old). It excludes --resume; never passing it is the "never" policy. A
+transcript missing, lean changed, mcp servers changed, too large, too old). It excludes --resume; never passing it is the "never" policy. A
 resume needs HARNESS_DIR and the harness's own dirs (~/.claude, ~/.codex, ~/.pi; opencode's database is in the session dir) together.
 --skills takes skill slugs in HARNESS_SKILLS_DIR, or a path to a skill dir (with a slash); a new session then replaces
 every symlink in the harness's own skills dir (CLAUDE_CONFIG_DIR/skills, ~/.agents/skills for codex, pi and opencode) with links to
@@ -252,8 +252,8 @@ failed and to tell the user, so the turn still runs.
 arrive; a write failure warns on stderr and keeps the exit code. --timeout cancels the run, with any --updates turns, after that long
 (default: only the runtime limit applies).
 --upload-to-compc posts the turn into the lane run of COMPC_TOKEN (compc lanes emit) as it runs: each assistant message as a
-text element, its plaintext reasoning (pi, opencode) as a thinking element and each tool call, once finished, as a tool_call element with name, input, output and is_error. Uploads are best
-effort and never fail the turn: a failed post is retried in order (1s doubling to 30s, an Idempotency-Key per element so Computronium
+text element, its plaintext reasoning (pi, opencode) as a thinking element and each tool call, once finished, as a tool_call element with name, input, output, is_error and tool_id; a claude subagent's elements also carry parent, the
+tool_id of the call that spawned it. Uploads are best effort and never fail the turn: a failed post is retried in order (1s doubling to 30s, an Idempotency-Key per element so Computronium
 writes it once; a 4xx but 408 and 429 drops it), and after the turn the rest gets 15s, even when cancelled; what is left is an upload_incomplete warning on stderr, keeping the exit
 code. The run's exit 0 checkpoints the elements.
 --updates CMD hands new lane events to the model while the run works, for any harness, new session or resumed. CMD (e.g.

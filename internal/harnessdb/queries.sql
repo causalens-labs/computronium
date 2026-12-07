@@ -30,7 +30,7 @@ ON CONFLICT(session_id, turn_index) DO UPDATE SET
 
 -- name: LatestSession :one
 -- The newest session matching the optional filters, with its last turn's facts.
-SELECT s.id, s.harness, s.model, s.cwd, s.harness_session_id, t.started_at, t.ended_at, t.context_tokens
+SELECT s.id, s.harness, s.model, s.cwd, s.harness_session_id, s.lean, t.started_at, t.ended_at, t.context_tokens
 FROM sessions s JOIN turns t ON t.session_id = s.id
 WHERE t.turn_index = (SELECT MAX(turn_index) FROM turns WHERE session_id = s.id)
   AND (sqlc.narg(harness) IS NULL OR s.harness = sqlc.narg(harness))

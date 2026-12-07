@@ -3,7 +3,7 @@
 <JWM>
   <RootMenu onroot="123">
     <Program label="Terminal">xterm</Program>
-    <!-- Programs other capabilities install, e.g. Google Chrome. -->
+    <!-- Programs other capabilities install (menu.d), e.g. Google Chrome. -->
     <Include>exec:/usr/local/lib/display/menu</Include>
   </RootMenu>
   <Tray x="0" y="-1" height="30" autohide="off">

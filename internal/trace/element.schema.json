@@ -42,6 +42,7 @@
         "retriable": {"type": "boolean"}
       }
     },
+    "parent": {"type": "string", "description": "The tool.id of the call that spawned the subagent which produced it (e.g. claude's Agent); absent for the agent's own elements."},
     "truncated": {
       "type": "object",
       "description": "Fields the producer shortened, keeping head and tail with a marker between, by their original size in bytes.",

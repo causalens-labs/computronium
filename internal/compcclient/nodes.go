@@ -52,6 +52,16 @@ func (c *Client) GetTenantNode(ctx context.Context, tenant, node string) (Tenant
 	return call[TenantNode](ctx, c, http.MethodGet, apiPath("tenants", tenant, "nodes", node), nil)
 }
 
+// ListNodeVMs lists every tenant's VMs on an infra node with its capacity (platform admin).
+func (c *Client) ListNodeVMs(ctx context.Context, node string) (VMList, error) {
+	return call[VMList](ctx, c, http.MethodGet, apiPath("nodes", node, "vms"), nil)
+}
+
+// ListTenantNodeVMs lists tenant's VMs on an infra node with its capacity.
+func (c *Client) ListTenantNodeVMs(ctx context.Context, tenant, node string) (VMList, error) {
+	return call[VMList](ctx, c, http.MethodGet, apiPath("tenants", tenant, "nodes", node, "vms"), nil)
+}
+
 // NodeRef names a node connected to a tenant.
 type NodeRef struct{ Tenant, Node string }
 

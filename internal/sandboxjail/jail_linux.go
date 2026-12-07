@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -34,13 +35,13 @@ func parseSpec(arg string) (spec, error) {
 	return s, nil
 }
 
-// jail runs as root in the host's namespaces. Stdin carries the input as one base64 line, then a byte per cancel; its
+// jail runs as root in the host's namespaces, or rootless as root of asRoot's. Stdin carries the input as one base64 line, then a byte per cancel; its
 // EOF kills the jail. The child unshares rather than clones, as podman's seccomp refuses clone with namespace flags.
 func jail(arg string) int {
 	if _, err := parseSpec(arg); err != nil {
 		return fail(modeJail, err)
 	}
-	// Dies with its caller (sudo, or sandbox_service), taking the jail with it.
+	// Dies with its caller (sudo, asRoot, or sandbox_service), taking the jail with it.
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_PDEATHSIG, uintptr(syscall.SIGKILL), 0); errno != 0 {
 		return fail(modeJail, errno)
 	}
@@ -134,7 +135,7 @@ func jailWait(arg string) int {
 	return fail(modeWait, err)
 }
 
-// jailInit, pid 1 of the jail, mounts /dev, /proc and resolv.conf, chroots, writes the input, then runs argv. A byte
+// jailInit, pid 1 of the jail, mounts /dev, /proc and resolv.conf, pivots into the root, writes the input, then runs argv. A byte
 // on fd 4 runs OnCancel in the jail, as smolvm's exec of a cancel would.
 func jailInit(arg string) int {
 	s, err := parseSpec(arg)
@@ -148,10 +149,7 @@ func jailInit(arg string) int {
 	if err = mounts(s.Root); err != nil {
 		return fail(modeInit, err)
 	}
-	if err = syscall.Chroot(s.Root); err != nil {
-		return fail(modeInit, fmt.Errorf("chroot: %w", err))
-	}
-	if err = os.Chdir("/"); err != nil {
+	if err = pivot(s.Root); err != nil {
 		return fail(modeInit, err)
 	}
 	if s.Input != "" {
@@ -190,7 +188,7 @@ func jailInit(arg string) int {
 	return exitCode(cmd.Wait())
 }
 
-// enter, as root in the host's namespaces, finds the jail-init whose root is the spec's and becomes nsenter running the
+// enter, as root in the host's namespaces (rootless: as the user owning the jail's), finds the jail-init whose root is the spec's and becomes nsenter running the
 // spec's argv in its user, mount and pid namespaces and its root.
 func enter(arg string) int {
 	s, err := parseSpec(arg)
@@ -254,9 +252,31 @@ func writeInput(path string, data []byte) error {
 	return nil
 }
 
+// pivot makes root the jail's / and detaches the host's, so no chroot trick climbs back out to it.
+func pivot(root string) error {
+	if err := os.Chdir(root); err != nil {
+		return fmt.Errorf("enter root: %w", err)
+	}
+	// The old root lands on top of the new one, and detaching it leaves the new one.
+	if err := syscall.PivotRoot(".", "."); err != nil {
+		return fmt.Errorf("pivot_root: %w", err)
+	}
+	if err := syscall.Unmount(".", syscall.MNT_DETACH); err != nil {
+		return fmt.Errorf("detach the host's root: %w", err)
+	}
+	if err := os.Chdir("/"); err != nil {
+		return fmt.Errorf("enter /: %w", err)
+	}
+	return nil
+}
+
 func mounts(root string) error {
 	if err := syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_PRIVATE, ""); err != nil {
 		return fmt.Errorf("make / private: %w", err)
+	}
+	// pivot_root needs root to be a mount point.
+	if err := syscall.Mount(root, root, "", syscall.MS_BIND|syscall.MS_REC, ""); err != nil {
+		return fmt.Errorf("bind the root: %w", err)
 	}
 	for _, d := range []string{"dev", "proc", "etc"} {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil { // #nosec G301 -- guest system dirs.
@@ -325,4 +345,54 @@ func exitCode(err error) int {
 		return exitSetup
 	}
 	return 0
+}
+
+// asRoot runs argv as root of a fresh user namespace mapping this user to root and its subordinate range from 1 up,
+// which only setuid newuidmap and newgidmap may write. SIGTERM passes on; the child dies with it.
+func asRoot(argv []string) int {
+	uidMap, gidMap, err := rootlessMaps()
+	if err != nil {
+		return fail(modeRoot, err)
+	}
+	mapR, mapW, err := os.Pipe()
+	if err != nil {
+		return fail(modeRoot, err)
+	}
+	cmd := exec.Command("/proc/self/exe", append([]string{modeMapped}, argv...)...) //nolint:noctx,gosec // this binary; SIGTERM passes on
+	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = os.Stdin, os.Stdout, os.Stderr, []*os.File{mapR}
+	cmd.SysProcAttr = &syscall.SysProcAttr{ //nolint:exhaustruct_v5 // only the namespace and the death signal matter.
+		Unshareflags: syscall.CLONE_NEWUSER,
+		Pdeathsig:    syscall.SIGKILL,
+	}
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
+	if err = cmd.Start(); err != nil {
+		return fail(modeRoot, err)
+	}
+	mapR.Close() //nolint:errcheck,gosec // the child holds it
+	for tool, m := range map[string][]string{"newuidmap": uidMap, "newgidmap": gidMap} {
+		out, mapErr := exec.Command(tool, append([]string{strconv.Itoa(cmd.Process.Pid)}, m...)...).CombinedOutput() //nolint:noctx,gosec // shadow's setuid mapper; the child waits on it
+		if mapErr != nil {
+			return fail(modeRoot, errors.Join(fmt.Errorf("%s: %s: %w", tool, bytes.TrimSpace(out), mapErr), cmd.Process.Kill(), cmd.Wait()))
+		}
+	}
+	mapW.Close() //nolint:errcheck,gosec // EOF tells the child the map is written
+	go func() {
+		for s := range sigs {
+			cmd.Process.Signal(s) //nolint:errcheck,gosec // the child may be gone already
+		}
+	}()
+	return exitCode(cmd.Wait())
+}
+
+// mapped waits until asRoot maps its user namespace, then becomes argv, root with full caps there.
+func mapped(argv []string) int {
+	if _, err := io.Copy(io.Discard, os.NewFile(3, "map-ready")); err != nil {
+		return fail(modeMapped, err)
+	}
+	path, err := exec.LookPath(argv[0])
+	if err != nil {
+		return fail(modeMapped, err)
+	}
+	return fail(modeMapped, syscall.Exec(path, argv, os.Environ())) // #nosec G204 -- the helper's own argv.
 }

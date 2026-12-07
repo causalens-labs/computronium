@@ -7,7 +7,7 @@ import (
 	"strconv"
 )
 
-// ListThreads lists a page of worker's unarchived threads, or its archived ones, most recent activity first.
+// ListThreads lists a page of worker's unarchived threads, or its archived ones, newest first.
 func (c *Client) ListThreads(ctx context.Context, tenant, worker string, archived bool, limit int, cursor string) (PageThread, error) {
 	var q url.Values
 	if archived {
