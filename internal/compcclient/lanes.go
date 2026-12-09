@@ -11,7 +11,7 @@ import (
 
 // LanesFilter narrows a lanes list; zero fields filter nothing.
 type LanesFilter struct {
-	Status  string
+	Running bool
 	Since   time.Time
 	Exclude string
 }
@@ -19,8 +19,8 @@ type LanesFilter struct {
 // ListLanes lists a page of worker's lanes, most recent activity first, within f.
 func (c *Client) ListLanes(ctx context.Context, tenant, worker string, f LanesFilter, limit, offset int) (OffsetPageLaneListItem, error) {
 	q := url.Values{}
-	if f.Status != "" {
-		q.Set("status", f.Status)
+	if f.Running {
+		q.Set("running", "true")
 	}
 	if !f.Since.IsZero() {
 		q.Set("since", f.Since.UTC().Format(time.RFC3339))
@@ -42,7 +42,7 @@ func (c *Client) GetLane(ctx context.Context, tenant, worker, lane string) (Lane
 	return call[LaneDetail](ctx, c, http.MethodGet, lanePath(tenant, worker, lane), nil)
 }
 
-// UpdateLane sets a lane's status, status message or state.
+// UpdateLane sets a lane's summary (status_message) or lane_env.
 func (c *Client) UpdateLane(ctx context.Context, tenant, worker, lane string, body UpdateLaneInBody) (LaneDetail, error) {
 	return call[LaneDetail](ctx, c, http.MethodPatch, lanePath(tenant, worker, lane), body)
 }

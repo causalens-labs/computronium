@@ -34,3 +34,13 @@ func (c *Client) UpdateUser(ctx context.Context, tenant, username string, body U
 func (c *Client) SetUserPassword(ctx context.Context, tenant, username string, body SetUserPasswordInBody) error {
 	return c.do(ctx, http.MethodPut, apiPath("tenants", tenant, "users", username, "password"), body, nil)
 }
+
+// GetTenantWorkerDefaults returns what new workers of tenant get (developer).
+func (c *Client) GetTenantWorkerDefaults(ctx context.Context, tenant string) (TenantWorkerDefaultsOut, error) {
+	return call[TenantWorkerDefaultsOut](ctx, c, http.MethodGet, apiPath("tenants", tenant, "config", "worker-defaults"), nil)
+}
+
+// UpdateTenantWorkerDefaults sets and clears what new workers of tenant get (developer).
+func (c *Client) UpdateTenantWorkerDefaults(ctx context.Context, tenant string, body UpdateTenantWorkerDefaultsInBody) (TenantWorkerDefaultsOut, error) {
+	return call[TenantWorkerDefaultsOut](ctx, c, http.MethodPatch, apiPath("tenants", tenant, "config", "worker-defaults"), body)
+}

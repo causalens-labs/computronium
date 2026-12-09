@@ -10,7 +10,6 @@ yes. Changing yourself is the compc skill's `/usr/share/compc/skills/compc/self_
 
 ## Start
 
-- Rename the thread `compc threads rename 'Setting up NAME'`, NAME your worker's name, unless a person chose its title.
 - Run `compc self`: what you have now. If your system prompt already describes this user's work, say in one sentence
   what it covers and ask what to change, rather than start over.
 - If the user's message is a task rather than setup, do the task, then offer setup in one sentence. If they want to
@@ -69,8 +68,9 @@ One proposal, in self_edit.md's order:
 
 1. `compc self add-integration SLUG` for each integration that exists, `compc self add-capability SLUG` for each other
    capability.
-2. `compc self edit`, write the job as the `# Your job` section at the top of `~/proposal/prompts/system_PERSONA.md`
-   (`PERSONA` from `sop.env`, usually `default`), replacing one already there, the rest unchanged; then `compc self diff` and `compc self push`.
+2. `compc self edit`, write the job as the `# Your job` section of `~/proposal/prompts/job_PERSONA.md`, which the
+   default system prompt includes (`PERSONA` from `sop.env`, usually `default`), replacing one already there, the rest
+   unchanged; then `compc self diff` and `compc self push`.
 3. `compc memory add STORE 'TEXT'` for each entry: `notes` unless a store fits better (`compc memory stores`).
 4. `compc reminders create SLUG --cron '...' --timezone TZ --lane LANE --text '...'` for each reminder, LANE as in
    "Where things live", its text saying exactly what to do and where the result goes.
@@ -78,6 +78,6 @@ One proposal, in self_edit.md's order:
 Report one line per change, as self_edit.md says: revision N current, or proposed and waiting for a developer to
 approve it, for each change the revision holds (the job section waits with a model or capability in the same proposal);
 memory entries and reminders as added. Then one sentence each, only where it applies: the new prompt
-reaches each lane from its next new session; new capabilities build after this run, and Computronium tells this lane when
-they are live; a missing service waits for the user to create its integration as you described, then for you to `compc self
+reaches each lane from its next new session; new capabilities build after this run and reach runs the user starts once
+built; a missing service waits for the user to create its integration as you described, then for you to `compc self
 add-integration SLUG` it.

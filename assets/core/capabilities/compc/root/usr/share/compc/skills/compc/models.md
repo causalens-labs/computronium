@@ -2,8 +2,8 @@
 
 A model provider is where models come from: a type, its extra and the secret it owns, holding its credential. Its model
 classes are the models it serves, each with the parameters a model of it takes (e.g. `effort=low,medium,high`). Both
-live in your tenant or the platform. Every member and worker lists them. Only human developers change their tenant's
-and platform admins the platform's: discover sends the secret's key to the provider's endpoint.
+live in your tenant or the platform. Every member and worker lists them. Developers, workers included, change their
+tenant's and platform admins the platform's.
 
 ```
 compc models providers list                 # both scopes' providers: type, secret, harnesses, warnings
@@ -78,6 +78,40 @@ two or more models, a lane's env picks one through `MODEL`. It grants the provid
 and grants stay. Granting a secret the worker lacks needs a developer: the revision stays proposed. A `warning:` names a
 param or harness the class or provider does not take (harness tries it anyway; create makes the worker anyway) or a
 capability not found. An unknown provider or class is an error.
+
+## Decision models
+
+A class's kind is `llm` (default) or `decision`: a System One model that answers with probabilities over options the
+caller gives and writes no text, so it never drives a lane. A google provider's discover lists `gemini-decision-1`;
+add others by hand, e.g. H2O Lightning behind an openai-compatible provider:
+
+```
+compc models classes create platform:lightning h2o-lightning --kind decision
+compc self set-model platform:gemini/gemini-decision-1     # added beside your models; the default stays
+```
+
+A worker may hold several, each with no harness, and none is ever `sop.env`'s or a lane's `MODEL`. A caller names one
+by its models.json key and calls it, e.g. the harness rejection check ([rejection_check.md](rejection_check.md)): google is the Gemini Decisions API with
+`GEMINI_API_KEY`, openai-compatible is `{base_url}/systemone` with its `api_key_env`. The key is the provider's secret,
+swapped in on the same host.
+
+## The tiny model
+
+sop.env's `TINY_MODEL` names a models.json key as the tiny model: a small, cheap model that sets a lane's summary after
+each run and titles new threads. Empty, neither happens.
+
+```
+compc self set-model anthropic/claude-haiku-4-5 --key tiny --no-default && compc self tiny-model tiny
+compc self tiny-model --unset                                  # --worker SLUG for another worker
+compc tenants config worker-defaults set --tiny-model anthropic/claude-haiku-4-5,effort=low   # developers: what new workers get
+```
+
+`compc self` marks it `(tiny)`, and `remove-model` refuses it as it does the default. `compc workers create` adds the
+tenant's tiny model under its key, as `set-model --no-default` would, and sets `TINY_MODEL`; one it cannot pick (its
+provider gone) or whose key the worker has for another model is skipped with a warning. `--tiny-model KEY` (the API's
+`tiny_model`, a key of the models, "" for none) sets it on create-worker, replacing the tenant's, and on fork-revision;
+models that drop its key without one empty it with a warning. The web UI's model list (worker create page, starting
+with the tenant's model and tiny model; Configuration's Edit models) picks it with Make tiny or No tiny model.
 
 ## Harness auth
 

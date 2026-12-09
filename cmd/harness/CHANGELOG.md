@@ -1,5 +1,24 @@
 # harness changelog
 
+## 2026.12.08
+
+### Added
+
+- Pre-run rejection check: `--rejection-check FILE` (the SOP's `rejection_check.yaml`) asks a decision model by key,
+  `--rejection-callback` gates a run before the model, and `harness decide`. A rejected run makes no side calls.
+- `harness run --max-tokens`, and a tiny model for thread titles and lane summaries, with side calls bounded by one
+  deadline.
+- Workers with several models: `models.json` entries carry their harness.
+- Tool calls are posted when they start and get their result when they end.
+- Claude's thinking is uploaded; thinking blocks carrying text are posted as reply text.
+
+### Changed
+
+- Migration 003 runs on start.
+- Claude waits up to an hour for background subagents, and subagents start no subagents.
+- Resume prompts show only changed memory and lanes.
+- Title side call timeout is 15s (was 90s).
+
 ## 2026.12.07
 
 ### Added

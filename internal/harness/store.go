@@ -163,9 +163,13 @@ func (s Store) read(id string) (Session, error) {
 		return Session{}, fmt.Errorf("decode session creation time: %w", err)
 	}
 	session := Session{
+		MaxTokens: 0, NoTools: false,
 		ID: record.ID, Harness: record.Harness, Model: record.Model, SystemPrompt: record.SystemPrompt,
-		Cwd: record.Cwd, Status: "", HarnessSessionID: record.HarnessSessionID, CreatedAt: created,
+		Cwd: record.Cwd, Status: "", HarnessSessionID: record.HarnessSessionID, CreatedAt: created, PromptedAt: nil,
 		Turns: make([]Turn, 0, len(rows)), Error: nil, Skills: nil, Lean: record.Lean, Effort: record.Effort, ModelConfig: nil, MCPServers: nil, Updates: nil, Check: nil,
+	}
+	if session.PromptedAt, err = parseOptionalTime(record.PromptedAt); err != nil {
+		return Session{}, fmt.Errorf("decode session %s prompt time: %w", id, err)
 	}
 	if err = json.Unmarshal(record.Skills, &session.Skills); err != nil {
 		return Session{}, fmt.Errorf("decode session %s skills: %w", id, err)
@@ -255,7 +259,7 @@ func writeRows(ctx context.Context, db *sql.DB, session Session, skills []byte, 
 	err = queries.PutSession(ctx, gen.PutSessionParams{
 		ID: session.ID, Harness: session.Harness, Model: session.Model, SystemPrompt: session.SystemPrompt,
 		Cwd: session.Cwd, HarnessSessionID: session.HarnessSessionID, CreatedAt: session.CreatedAt.UTC().Format(time.RFC3339Nano),
-		Skills: skills, Lean: session.Lean, Effort: session.Effort,
+		Skills: skills, Lean: session.Lean, Effort: session.Effort, PromptedAt: optionalTime(session.PromptedAt),
 	})
 	if err == nil {
 		err = queries.PutTurn(ctx, turn)
@@ -352,4 +356,24 @@ func wrap(what string, err error) error {
 		return fmt.Errorf("%s: %w", what, err)
 	}
 	return nil
+}
+
+// optionalTime encodes t for a nullable time column.
+func optionalTime(t *time.Time) sql.NullString {
+	if t == nil {
+		return sql.NullString{String: "", Valid: false}
+	}
+	return sql.NullString{String: t.UTC().Format(time.RFC3339Nano), Valid: true}
+}
+
+// parseOptionalTime decodes a nullable time column.
+func parseOptionalTime(s sql.NullString) (*time.Time, error) {
+	if !s.Valid {
+		return nil, nil //nolint:nilnil // NULL is no time and no error.
+	}
+	t, err := time.Parse(time.RFC3339Nano, s.String)
+	if err != nil {
+		return nil, fmt.Errorf("parse time %q: %w", s.String, err)
+	}
+	return &t, nil
 }

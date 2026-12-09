@@ -1,6 +1,9 @@
 package modelproviders
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // CustomProviderName is the name pi and opencode register an openai-compatible provider under, its models' --model prefix.
 const CustomProviderName = "custom"
@@ -45,6 +48,9 @@ func ForHarness(harness string, m Model) (Invocation, error) {
 	invocation := Invocation{Model: m.ID, Effort: "", Env: map[string]string{}, Provider: nil}
 	if err := m.Validate(nil); err != nil {
 		return invocation, err
+	}
+	if m.IsDecision() {
+		return invocation, fmt.Errorf("model %s %w", m.ID, errDecisionHarness)
 	}
 	if effort, ok := m.Params[ParamEffort].(string); ok {
 		invocation.Effort = effort

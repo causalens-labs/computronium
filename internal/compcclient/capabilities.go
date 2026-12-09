@@ -41,22 +41,12 @@ func (c *Client) SetBlobStore(ctx context.Context, node, group string) (Platform
 	return call[PlatformConfig](ctx, c, http.MethodPut, "/api/platform/config/blob-store", BlobStore{Node: node, BucketGroup: group})
 }
 
-// SetWorkerDefaults sets the base image and SOP command a new worker gets when its creator gives none, and its default capabilities.
-func (c *Client) SetWorkerDefaults(ctx context.Context, defaults WorkerDefaults) (PlatformConfig, error) {
-	return call[PlatformConfig](ctx, c, http.MethodPut, "/api/platform/config/worker-defaults", defaults)
-}
-
-// GetWorkerDefaults returns what a new worker gets when its creator gives none, nil until a platform admin sets them.
+// GetWorkerDefaults returns what a new worker gets when its creator gives none, nil while compc_service runs without a runtime dir.
 func (c *Client) GetWorkerDefaults(ctx context.Context) (*WorkerDefaults, error) {
 	out, err := call[struct {
 		WorkerDefaults *WorkerDefaults `json:"worker_defaults,omitempty"`
 	}](ctx, c, http.MethodGet, "/api/platform/worker-defaults", nil)
 	return out.WorkerDefaults, err
-}
-
-// ResetWorkerDefaults sets the worker defaults to those of compc_service's runtime dir.
-func (c *Client) ResetWorkerDefaults(ctx context.Context) (PlatformConfig, error) {
-	return call[PlatformConfig](ctx, c, http.MethodPost, "/api/platform/worker-defaults/reset", nil)
 }
 
 // ListCapabilities lists a page of tenant's capabilities ("" for the platform's).

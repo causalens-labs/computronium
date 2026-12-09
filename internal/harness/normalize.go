@@ -196,6 +196,7 @@ type claudeUsage struct {
 type claudeBlock struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Input     json.RawMessage `json:"input"`
@@ -236,6 +237,11 @@ func parseClaude(at time.Time, line []byte, p *parsed, t tools) {
 			case "text":
 				if strings.TrimSpace(b.Text) != "" {
 					p.items = append(p.items, Item{Type: ItemAssistant, At: at, Text: b.Text, Tool: nil, Usage: nil, Error: nil, Truncated: nil, Parent: ""})
+				}
+			// Claude's thinking has had no text, so a thinking block with text is a mislabelled reply: post it.
+			case "thinking":
+				if strings.TrimSpace(b.Thinking) != "" {
+					p.items = append(p.items, Item{Type: ItemAssistant, At: at, Text: b.Thinking, Tool: nil, Usage: nil, Error: nil, Truncated: nil, Parent: ""})
 				}
 			case "tool_use":
 				t.upsert(at, ToolCall{ID: b.ID, Name: b.Name, Input: b.Input, Output: "", IsError: false, EndedAt: time.Time{}})

@@ -9,16 +9,26 @@ Needs an infra and a storage node connected to the tenant, and worker defaults s
 
 ```sh
 compc workers create triage --name Triage --cpu 2 --memory-mib 4096 --disk-gib 20 --slots 2 --model gemini/gemini-3.8-flash
+compc workers create triage --name Triage     # size, model and the rest from the tenant's worker defaults
 compc workers get triage     # groups ready, image unbuilt -> queued -> building -> ready (or failed)
 ```
 
-- The platform's default capabilities come first, then each `--capability REF@TAG`. A `--capability` with a default's
-  `scope:slug` (e.g. `platform:python@2`) replaces it. Each one's missing dependencies are added right before it.
+- A tenant default applies only when create leaves its flag out; a flag given replaces it whole, nothing merges
+  (`--cpu`, `--memory-mib`, `--disk-gib`, `--slots`, `--model`, `--tiny-model`, `--capability`, `--integration`). The
+  platform's default capabilities go first, and a later capability of the same slug (e.g. `--capability
+  tenant:python@2` over a default `platform:python@1`) replaces one. Each `--capability`'s and each default's missing dependencies are added
+  right before it, by `compc` and by the server alike (so also from the web UI). `--capability ''` or `--integration ''` gives none. A default capability that is not found refuses the create, naming its level and the fix.
+- The new worker stores only the SOP files that differ from the platform's defaults, and `MODEL` and `TINY_MODEL` in
+  `sop.env`; it inherits the rest at each run ([sop.md](sop.md#inherit-override)).
 - `--model PROVIDER/CLASS` (`--param NAME=VALUE`, `--harness H`, `--key K`) gives its model, replacing the default
   SOP's. Repeat it for several, each with its options inline: `--model anthropic/claude-opus-5-5,effort=high,key=deep
   --model gemini/gemini-3.8-flash`. The first is the default unless `--default-model KEY`. What that writes, grants and
   adds is in [models.md](models.md#pick-one-for-a-worker). Without it the worker runs the default SOP's model. `compc
   self set-model --worker SLUG` adds more later.
+- A developer sets the tenant's (model, tiny model, capabilities, integrations, size) with `compc tenants config
+  worker-defaults get|set|clear`, whose `--help` says how each applies; the tiny model is in
+  [models.md](models.md#the-tiny-model). Existing workers keep theirs. The web UI's create page starts from them and
+  sends every field, so it creates what it shows; its Tenant configuration page, in the user menu, shows them read-only.
 - Computronium's loop builds the image in the background. Lanes run only once it is `ready`.
 - Approving a revision builds again only when an image input changes: node, base image, capability refs or
   `build_egress_hosts`. A build names the versions refs' tags point at when it starts, so a moved tag needs
@@ -29,7 +39,7 @@ compc workers get triage     # groups ready, image unbuilt -> queued -> building
 - A failed build is not retried by itself. `compc workers rebuild-image triage` (Rebuild image on the worker or About
   page; a human member who may use the worker or a developer may run it, a member worker may not) builds again from the
   current revision with the same inputs, e.g. after a fix outside the revision, a moved base image tag, a Computronium
-  deploy, or a secret an `install.sh` reads. Running lane runs keep their image, and new ones
+  deploy. Running lane runs keep their image, and new ones
   start on the last built image until the new one is built. Moving or deleting a tag the image's refs name, or a
   Computronium deploy that changes the runtime, marks it out of date; `compc workers get triage` shows why, and only a
   rebuild clears it.
@@ -84,7 +94,7 @@ compc lanes send daily --worker triage --text "Post the standup."   # a lane wit
 ## See what it does
 
 ```sh
-compc lanes list --worker triage                       # status and summary per lane
+compc lanes list --worker triage                       # run state and summary per lane
 compc lanes transcript thread_1 --worker triage        # the lane as the worker's prompt reads it
 compc lanes search "deploy key" --worker triage        # its lanes' messages, connector events and text, best first
 compc lanes trace thread_1 --worker triage --last 20   # every row, compc's run elements included
@@ -111,7 +121,7 @@ compc self add-capability py_data --worker triage
 compc self edit --worker triage                         # its files into ~/proposal-triage; then compc self push ~/proposal-triage
 ```
 
-A revision is the worker's whole config and SOP. Change it as files ([self_edit.md](self_edit.md) describes them),
+A revision is the worker's whole config and its own SOP files. Change it as files ([self_edit.md](self_edit.md) describes them),
 then approve:
 
 ```sh
@@ -125,7 +135,8 @@ compc revisions approve N --worker triage              # approving an older revi
 Approval is refused while the sandbox's cpu, memory or disk times its slots exceeds its infra node's capacity; the
 proposal's warnings say so.
 
-The worker's own fields (name, description, role, `self_modifying`, `access`) change with `compc workers update`.
+The worker's own fields (name, description, role, `self_modifying`, `access`) change with `compc workers update`; a worker renames
+itself with `compc set-name NAME`.
 `access` says who besides developers and the worker itself may use it: `humans` (every human member, the default),
 `everyone` (workers too) or `grants` (nobody else). Grants add users and workers in every mode:
 `compc workers grant|revoke SLUG --user NAME --worker SLUG`, listed by `compc workers grants SLUG`.

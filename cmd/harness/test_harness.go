@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -17,7 +18,7 @@ import (
 )
 
 // testModes are the test harness's models; child is its own subprocess.
-var testModes = []string{"normal", "active", "stall", "silent", "fail", "fail-retriable", "long", "oversize", "tools"}
+var testModes = []string{"normal", "active", "stall", "silent", "fail", "fail-retriable", "long", "oversize", "tools", "echo"}
 
 func testHarnessCommand() *cobra.Command {
 	var mode string
@@ -32,7 +33,8 @@ func testHarnessCommand() *cobra.Command {
   fail-retriable  fail the turn, retriable
   long            at once, a session sized like half an hour of agent work: 400 shell calls (3.5 MB output) and 60 messages
   oversize        at once, one shell call with 33 MiB of output, for testing size limits
-  tools           a message, a shell call started then finished, a message, then succeed`,
+  tools           a message, a shell call started then finished, a message, then succeed
+  echo            the message as the reply, then succeed`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !slices.Contains(testModes, mode) && mode != "child" {
 				return fmt.Errorf("mode must be one of %s", strings.Join(testModes, ", "))
@@ -72,6 +74,15 @@ func testHarnessCommand() *cobra.Command {
 				return enc.Encode(map[string]any{"type": "turn.completed"})
 			case "tools":
 				return emitTools(enc)
+			case "echo":
+				message, readErr := io.ReadAll(cmd.InOrStdin())
+				if readErr != nil {
+					return fmt.Errorf("read message: %w", readErr)
+				}
+				if err = enc.Encode(map[string]any{"type": "item.completed", "item": map[string]any{"type": "agent_message", "text": string(message)}}); err != nil {
+					return err
+				}
+				return enc.Encode(map[string]any{"type": "turn.completed"})
 			case "fail", "fail-retriable":
 				message := "test harness failure"
 				if mode == "fail-retriable" {

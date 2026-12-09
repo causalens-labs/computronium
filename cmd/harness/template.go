@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -19,10 +20,21 @@ const (
 	templateStderrCap = 4 << 10
 )
 
-// expandRequest expands the system prompt, then the message, in the request's cwd (the current directory when unset).
+// promptedAtEnv names the env var holding the resumed session's last prompt time, empty for a new session.
+const promptedAtEnv = "HARNESS_PREVIOUS_PROMPT_AT"
+
+// expandRequest expands the system prompt, then the message, in the request's cwd (the current directory when unset), and
+// records when as the request's PromptedAt.
 func expandRequest(ctx context.Context, request *harness.Request) error {
+	now := time.Now().UTC()
+	request.PromptedAt = &now
+	previous := ""
+	if request.ResumedPromptedAt != nil {
+		previous = request.ResumedPromptedAt.UTC().Format(time.RFC3339Nano)
+	}
+	env := []string{promptedAtEnv + "=" + previous}
 	for _, text := range []*string{&request.SystemPrompt, &request.Message} {
-		expanded, err := expandTemplate(ctx, *text, request.Cwd)
+		expanded, err := expandTemplate(ctx, *text, request.Cwd, env)
 		if err != nil {
 			return err
 		}
@@ -32,8 +44,8 @@ func expandRequest(ctx context.Context, request *harness.Request) error {
 }
 
 // expandTemplate replaces each {{sh: CMD}} in text with CMD's stdout and each {{{{ with {{; any other {{ is an error.
-// Commands run in order with /bin/sh -c in dir; their output is not expanded again.
-func expandTemplate(ctx context.Context, text, dir string) (string, error) {
+// Commands run in order with /bin/sh -c in dir, with env over the process's own; their output is not expanded again.
+func expandTemplate(ctx context.Context, text, dir string, env []string) (string, error) {
 	var out strings.Builder
 	for {
 		before, rest, found := strings.Cut(text, "{{")
@@ -58,7 +70,7 @@ func expandTemplate(ctx context.Context, text, dir string) (string, error) {
 		if command == "" {
 			return "", errors.New("template: empty {{sh: }}")
 		}
-		output, err := runTemplateCommand(ctx, command, dir)
+		output, err := runTemplateCommand(ctx, command, dir, env)
 		if err != nil {
 			return "", err
 		}
@@ -69,11 +81,12 @@ func expandTemplate(ctx context.Context, text, dir string) (string, error) {
 
 // runTemplateCommand returns command's stdout without trailing newlines, cut at templateOutputCap with a note for the agent;
 // a failed command becomes a note telling the agent to say so, so a broken command never fails the run.
-func runTemplateCommand(ctx context.Context, command, dir string) (string, error) {
+func runTemplateCommand(ctx context.Context, command, dir string, env []string) (string, error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, templateTimeout, fmt.Errorf("timed out after %s", templateTimeout))
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command) // #nosec G204 -- the caller's own template command.
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
 	// Its own process group, so a timeout also kills what the command started.
 	cmd.SysProcAttr = new(syscall.SysProcAttr)
 	cmd.SysProcAttr.Setpgid = true

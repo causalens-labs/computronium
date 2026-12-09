@@ -33,13 +33,9 @@ func UseModels(request Request, path string) (Request, error) {
 	if request.Effort != "" {
 		return request, errors.New("--effort cannot be combined with --models: the model's effort param is its effort")
 	}
-	data, err := os.ReadFile(path) // #nosec G304 -- the caller's own models file.
+	models, err := ReadModels(path)
 	if err != nil {
-		return request, fmt.Errorf("read --models: %w", err)
-	}
-	var models map[string]modelproviders.Model
-	if err = json.Unmarshal(data, &models); err != nil {
-		return request, fmt.Errorf("decode --models %s: %w", path, err)
+		return request, err
 	}
 	model, ok := models[request.Model]
 	if !ok {
@@ -59,6 +55,71 @@ func UseModels(request Request, path string) (Request, error) {
 	return request, nil
 }
 
+// ReadModels reads the models file at path, {key: modelproviders.Model}.
+func ReadModels(path string) (map[string]modelproviders.Model, error) {
+	data, err := os.ReadFile(path) // #nosec G304 -- the caller's own models file.
+	if err != nil {
+		return nil, fmt.Errorf("read --models: %w", err)
+	}
+	var models map[string]modelproviders.Model
+	if err = json.Unmarshal(data, &models); err != nil {
+		return nil, fmt.Errorf("decode --models %s: %w", path, err)
+	}
+	return models, nil
+}
+
+// DecisionModel is the endpoint of the decision model key names in the models file at path, default its only one
+// (modelproviders.ForDecision), its key read from the caller's env.
+func DecisionModel(path, key string) (modelproviders.DecisionEndpoint, error) {
+	return decisionModel(path, key, callerEnv)
+}
+
+func decisionModel(path, key string, getenv func(string) string) (modelproviders.DecisionEndpoint, error) {
+	var none modelproviders.DecisionEndpoint
+	if path == "" {
+		return none, errors.New("no decision model: it is a key of --models, which is not set")
+	}
+	models, err := ReadModels(path)
+	if err != nil {
+		return none, err
+	}
+	if key == "" {
+		decisions := slices.DeleteFunc(slices.Sorted(maps.Keys(models)), func(k string) bool { return !models[k].IsDecision() })
+		switch len(decisions) {
+		case 0:
+			return none, fmt.Errorf("no decision model: --models %s has none", path)
+		case 1:
+			key = decisions[0]
+		default:
+			return none, fmt.Errorf("--models %s has decision models %s: name one as model", path, strings.Join(decisions, ", "))
+		}
+	}
+	model, ok := models[key]
+	if !ok {
+		return none, fmt.Errorf("--models %s has no model %q (has %s)", path, key, strings.Join(slices.Sorted(maps.Keys(models)), ", "))
+	}
+	endpoint, err := modelproviders.ForDecision(model, getenv)
+	if err != nil {
+		return none, fmt.Errorf("--models %s model %s: %w", path, key, err)
+	}
+	return endpoint, nil
+}
+
+// callerEnv is name's value in the caller's env, as the harness CLIs read it.
+func callerEnv(name string) string {
+	v, _ := lookupCallerEnv(name)
+	return v
+}
+
+func lookupCallerEnv(name string) (string, bool) {
+	for _, kv := range os.Environ() {
+		if v, ok := strings.CutPrefix(kv, name+"="); ok {
+			return v, true
+		}
+	}
+	return "", false
+}
+
 // sameJSON is whether a and b encode alike, as two sessions' stored model configs or MCP servers compare.
 func sameJSON(a, b any) bool {
 	x, errX := json.Marshal(a)
@@ -68,10 +129,8 @@ func sameJSON(a, b any) bool {
 
 // env is key's value in the env the harness inherits (see runHarness): the caller's, else the session's model's.
 func (s Session) env(key string) string {
-	for _, kv := range os.Environ() {
-		if v, ok := strings.CutPrefix(kv, key+"="); ok {
-			return v
-		}
+	if v, ok := lookupCallerEnv(key); ok {
+		return v
 	}
 	if s.ModelConfig == nil {
 		return ""
@@ -135,6 +194,12 @@ func (m Manager) piProviderPath(id string) string {
 	return path
 }
 
+// capsOutput is whether harness takes MaxTokens for a model with config: claude by env, pi and opencode in the custom provider
+// harness registers (a built-in model's limit is their own catalog's), and codex never.
+func capsOutput(harness string, config *ModelConfig) bool {
+	return harness == "claude" || (harness == "pi" || harness == "opencode") && config != nil && config.Provider != nil
+}
+
 // Limits pi's models.json defaults a model to, which opencode gets too, unless the provider's extra sets them.
 const (
 	defaultContextWindow = 128000
@@ -168,7 +233,7 @@ func (m Manager) writePiProvider(session Session) error {
 		config.Models = append(config.Models, model{
 			ID: pm.ID, Name: pm.ID, Reasoning: session.Effort != "", Input: []string{"text"},
 			Cost:          map[string]int{"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-			ContextWindow: cmp.Or(pm.ContextWindow, defaultContextWindow), MaxTokens: cmp.Or(pm.MaxTokens, defaultMaxTokens), Compat: provider.Compat,
+			ContextWindow: cmp.Or(pm.ContextWindow, defaultContextWindow), MaxTokens: cmp.Or(session.MaxTokens, pm.MaxTokens, defaultMaxTokens), Compat: provider.Compat,
 		})
 	}
 	data, err := json.Marshal(config) // #nosec G117 -- apiKey is a $NAME reference, into a 0600 session file.
@@ -203,7 +268,7 @@ func opencodeProviders(session Session) map[string]any {
 		config := map[string]any{
 			"modelID": pm.ID, "name": pm.ID,
 			"capabilities": map[string]any{"tools": true, "input": []string{"text"}, "output": []string{"text"}, "reasoning": map[string]any{"supported": reasoning}},
-			"limit":        map[string]int64{"context": cmp.Or(pm.ContextWindow, defaultContextWindow), "output": cmp.Or(pm.MaxTokens, defaultMaxTokens)},
+			"limit":        map[string]int64{"context": cmp.Or(pm.ContextWindow, defaultContextWindow), "output": cmp.Or(session.MaxTokens, pm.MaxTokens, defaultMaxTokens)},
 		}
 		if reasoning {
 			config["variants"] = []map[string]any{opencodeVariant(session.Effort, compat.ThinkingFormat == "qwen-chat-template", compat.SupportsReasoningEffort == nil || *compat.SupportsReasoningEffort)}

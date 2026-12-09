@@ -1,7 +1,8 @@
-# Computronium for production on Linux with KVM: PostgreSQL, the server and both nodes as containers, restarted by
-# Docker or Podman instead of the foreground launcher. Nothing is built: the release that install.sh unpacked into
-# ~/computronium/app is mounted read-only into stock images. Edit this file to configure your install (ports, sizes,
-# volumes, a TLS proxy); copy it out of app/ first, which install.sh replaces.
+# Computronium for production on Linux with KVM: PostgreSQL, the server and the storage node as containers, restarted by
+# Docker or Podman instead of the foreground launcher, and the infra node on the host as a systemd service. Nothing is
+# built: the release that install.sh unpacked into ~/computronium/app is mounted read-only into stock images. Edit this
+# file to configure your install (ports, volumes, a TLS proxy); copy it out of app/ first, which install.sh replaces.
+# More hosts, managed PostgreSQL and backups: https://computronium.causalens.com/docs/production.html
 #
 # 0. Install without starting the launcher:
 #      curl -fsSL https://computronium.causalens.com/install.sh | sh -s -- --no-start
@@ -14,9 +15,12 @@
 #        echo POSTGRES_PASSWORD=$(openssl rand -hex 20) >secrets/postgres_db.env &&
 #        echo COMPC_DB_PASSWORD=$(openssl rand -hex 20) >secrets/compc_db.env &&
 #        echo SATCHELFS_DB_PASSWORD=$(openssl rand -hex 20) >secrets/satchelfs_db.env)
-# 2. sudo docker compose up -d, in ~/computronium (or rootful podman compose); the containers run as root.
-# 3. Open http://127.0.0.1:7300/setup to create the admin and tenant, then make a token at /account.
-# 4. Register the nodes and push the bundled capabilities, with TENANT the tenant's slug:
+# 2. Start the infra node, which runs workers in smolvm microVMs, as your user (size it in the unit to the host):
+#      sudo cp ~/computronium/app/computronium-sandbox@.service /etc/systemd/system/ && sudo systemctl daemon-reload &&
+#        sudo systemctl enable --now computronium-sandbox@$USER
+# 3. sudo docker compose up -d, in ~/computronium (or rootful podman compose); the containers run as root.
+# 4. Open http://127.0.0.1:7300/setup to create the admin and tenant, then make a token at /account.
+# 5. Register the nodes and push the bundled capabilities, with TENANT the tenant's slug:
 #      export COMPC_URL=http://127.0.0.1:7300 COMPC_TOKEN=... && cd ~/computronium/app
 #      . ../secrets/satchelfs_admin.env && . ../secrets/sandbox_admin.env
 #      echo "$SATCHELFS_ADMIN_TOKEN" | bin/compc nodes register store --kind storage --url http://127.0.0.1:7301
@@ -25,14 +29,15 @@
 #      bin/compc platform config set-blob-store --node store --group capabilities
 #      bin/compc capabilities push --platform capabilities/*
 #      bin/compc integrations templates push --platform integrations/*.json
-# 5. Add a model provider with its key at http://127.0.0.1:7300/develop/models/new before creating a worker.
+# 6. Add a model provider with its key at http://127.0.0.1:7300/develop/models/new before creating a worker.
 #
-# Upgrading: install.sh --no-start (with --version V for a given release), then in ~/computronium
-# sudo docker compose up -d --force-recreate, and the last two commands of step 4 again to push the new capabilities
-# and integration templates. Compare app/compose.yaml with your copy for changes to carry over.
+# Upgrading: install.sh --no-start (with --version V for a given release), then sudo systemctl restart
+# computronium-sandbox@$USER, in ~/computronium sudo docker compose up -d --force-recreate, and the last two commands
+# of step 5 again to push the new capabilities and integration templates. Compare app/compose.yaml and
+# app/computronium-sandbox@.service with your copies for changes to carry over.
 
-# Every service uses the host's network, so VMs reach the server on loopback through smolvm's gateway, as with the
-# launcher. Only the server listens beyond loopback once COMPC_LISTEN_ADDR says so.
+# Every service uses the host's network, so VMs reach the server and the storage node on loopback through smolvm's
+# gateway, as with the launcher. Only the server listens beyond loopback once COMPC_LISTEN_ADDR says so.
 x-service: &service
   network_mode: host
   restart: unless-stopped
@@ -40,7 +45,7 @@ x-service: &service
 x-node: &node
   <<: *service
   image: ubuntu:24.04
-  # Reaps the processes the services leave, such as smolvm's.
+  # Reaps the processes the services leave.
   init: true
   depends_on:
     db-init: { condition: service_completed_successfully }
@@ -96,40 +101,11 @@ services:
       - DATABASE_URL="postgresql://satchelfs:$$SATCHELFS_DB_PASSWORD@127.0.0.1:7303/satchelfs?sslmode=disable"
         exec /opt/computronium/bin/satchelfs_service
 
-  # The infra node runs workers, model-driven code, in smolvm microVMs on /dev/kvm. It gets only its own admin token.
-  # smolvm keeps its machines and pack extractions under HOME, /root. Booting a VM from an image mounts its idmapped
-  # backing store, which needs SYS_ADMIN and SYS_PTRACE and no AppArmor profile; seccomp stays Docker's default.
-  # To avoid those privileges, delete this service (and server's depends_on it) and run the node on the host instead,
-  # as an unprivileged user in the kvm group, for example as a systemd service: app/bin/sandbox_service with the same
-  # environment, its admin token from secrets/sandbox_admin.env and SANDBOX_SMOLVM_BIN, SANDBOX_AGENT_BIN and
-  # SANDBOX_DATA_DIR pointing at ~/computronium paths. smolvm then runs as that user, like the launcher does.
-  sandbox:
-    <<: *node
-    devices: [/dev/kvm]
-    cap_add: [SYS_ADMIN, SYS_PTRACE]
-    security_opt: [apparmor=unconfined]
-    env_file: [secrets/sandbox_admin.env]
-    volumes: [*app, *certs, "sandbox:/var/lib/sandbox", "sandbox-home:/root"]
-    environment:
-      SANDBOX_LISTEN_ADDR: 127.0.0.1:7302
-      SANDBOX_DATA_DIR: /var/lib/sandbox
-      SANDBOX_SMOLVM_BIN: /opt/computronium/smolvm/smolvm
-      SANDBOX_AGENT_BIN: /opt/computronium/guest/sandbox_agent
-      SANDBOX_SMOLVM_NET_BACKEND: virtio-net
-      # What all running workers may use together; size it to the host.
-      SANDBOX_CAPACITY_CPU: "4"
-      SANDBOX_CAPACITY_MEMORY_MIB: "8192"
-      SANDBOX_CAPACITY_DISK_GIB: "20"
-    # smolvm, as root, runs each VM as an unprivileged uid (2000000 up), which needs /dev/kvm: open the container's
-    # own copy of the node, leaving the host's alone.
-    command: ["sh", "-c", "chmod 666 /dev/kvm && exec /opt/computronium/bin/sandbox_service"]
-
   server:
     <<: *node
     depends_on:
       db-init: { condition: service_completed_successfully }
       satchelfs: { condition: service_started }
-      sandbox: { condition: service_started }
     env_file: [secrets/encryption_key.env, secrets/compc_db.env]
     volumes: [*app, *certs]
     environment:
@@ -149,5 +125,3 @@ services:
 volumes:
   postgres:
   satchelfs:
-  sandbox:
-  sandbox-home:

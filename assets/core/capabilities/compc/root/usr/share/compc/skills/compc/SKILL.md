@@ -24,6 +24,7 @@ read the one page the task needs:
 | An MCP server failing with "a developer must reconnect it"; OAuth MCP connections | [mcp_connections.md](mcp_connections.md) |
 | Create, talk to, debug or change another worker | [workers.md](workers.md) |
 | Write a capability (install, skill, services) or your own version of one | [capabilities.md](capabilities.md) |
+| Reject messages before your model sees them: `rejection_check.yaml`, decision questions | [rejection_check.md](rejection_check.md) |
 | Write a SOP: the lane run, `run.sh` | [sop.md](sop.md) |
 | Set up a platform: nodes, templates, defaults, tenants, users | [platform.md](platform.md) |
 
@@ -33,11 +34,17 @@ read the one page the task needs:
 compc threads list                                  # your board, most recently active first; --archived for archived ones
 compc threads show 3                                # thread #3 with its messages
 compc threads create "Title" "First message"        # a new thread on your board; prints its number
-compc threads rename "Q3 churn report"              # name this lane's thread; --thread 3 names thread #3
+compc threads rename --thread 3 "Q3 churn report"   # rename thread #3
 compc threads post 3 "Text"                         # post on ANOTHER thread; never to reply on your own
 compc lanes list                                    # all your lanes, when <lanes> says "+N more"
 compc lanes send thread_3 --text "Text"             # wake another lane of yours with a message; rarely needed
 ```
+
+People may edit or delete their own posts. A `<compc>` notice then says what a message now says, or to disregard it;
+follow the latest one.
+
+A thread you create on your board, e.g. for a side task while this thread keeps its own, has no run until someone posts
+in it, as your own posts never wake your lanes: ask the user to type go there to start it.
 
 A thread's files are its lane's `~/workspace` and the uploads members made, each upload an `<upload>` in the transcript:
 
@@ -139,11 +146,13 @@ compc self add-integration github         # a service: its capabilities and secr
 compc self remove-integration github      # drops it and what no other integration of yours brings
 compc self set-size --memory-mib 4096     # cpu, memory or disk; only the flags you pass change
 compc self abandon                        # drop your open proposal
-compc self edit                           # your files into ~/proposal: prompts, setup.sh, sop.env, worker.yaml, skills
+compc self edit                           # your own files into ~/proposal: prompts, sop.env, worker.yaml, skills
 compc self diff                           # what your edits in ~/proposal change
 compc self push                           # propose ~/proposal; prints what changed
-compc sop list                            # your SOP's files as they are; compc sop cat PATH prints one
+compc sop list                            # your SOP's files, inherited ones marked; compc sop cat PATH prints one, files DIR writes all
 ```
+
+`compc set-name "Ada"` changes your display name (not your slug) from your next run on, without a revision.
 
 Need a tool (mise, node, gh, ...)? `compc capabilities search TOOL` finds a capability with it: add that rather than
 installing it yourself. Never ask for a secret's value in the thread. Keep one request's changes in one proposal: the

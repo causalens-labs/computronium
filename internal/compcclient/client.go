@@ -54,6 +54,11 @@ func (c *Client) GetMe(ctx context.Context) (Me, error) {
 	return call[Me](ctx, c, http.MethodGet, "/api/me", nil)
 }
 
+// UpdateMe renames the caller, a user or a worker.
+func (c *Client) UpdateMe(ctx context.Context, body UpdateMeInBody) (Me, error) {
+	return call[Me](ctx, c, http.MethodPatch, "/api/me", body)
+}
+
 // ListSecrets lists the secrets, without values, of tenant or, when tenant is "", of the platform.
 func (c *Client) ListSecrets(ctx context.Context, tenant string) (SecretList, error) {
 	return call[SecretList](ctx, c, http.MethodGet, secretsPath(tenant), nil)

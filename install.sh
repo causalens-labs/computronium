@@ -15,7 +15,7 @@ Install Computronium on this machine and start it. Downloads the latest release 
 GitHub, checks the release's signature over SHA256SUMS and the package's sha256, unpacks it into ~/computronium/app
 (replacing an earlier install, keeping its data) and runs ~/computronium/app/bin/computronium, which asks a few
 questions on the first run. --from DIR installs from a folder holding a release's files instead of downloading them.
---no-start only installs, for running it with ~/computronium/app/compose.yaml instead of the launcher.
+--no-start only installs, for running it with ~/computronium/app/compose.yaml instead of the launcher, and needs no KVM.
 
   curl -fsSL https://computronium.causalens.com/install.sh | sh
   curl -fsSL https://computronium.causalens.com/install.sh | sh -s -- --version 2026.12.04
@@ -47,8 +47,9 @@ case "$(uname -s)-$(uname -m)" in
 esac
 
 if [ "$platform" != darwin-arm64 ]; then
-  [ -e /dev/kvm ] || die "/dev/kvm is missing: enable virtualization (KVM) for this machine"
-  # Only the launcher runs smolvm as this user; compose.yaml runs it as root.
+  # With --no-start this host may run only the server or a storage node, which need no KVM; the infra node's systemd
+  # unit gives its own kvm group.
+  [ "$start" = 0 ] || [ -e /dev/kvm ] || die "/dev/kvm is missing: enable virtualization (KVM) for this machine"
   [ "$start" = 0 ] || { [ -r /dev/kvm ] && [ -w /dev/kvm ]; } ||
     die "no access to /dev/kvm: run 'sudo usermod -aG kvm $(id -un)', then log out and in again"
   command -v xz >/dev/null || die "xz is missing: install xz-utils (Debian, Ubuntu) or xz (Fedora, Arch)"

@@ -11,6 +11,7 @@ output-options:
           type: string
   include-operation-ids:
     - get-me
+    - update-me
     - list-tenants
     - create-tenant
     - list-users
@@ -56,6 +57,8 @@ output-options:
     - create-platform-model-class
     - delete-platform-model-class
     - list-usable-models
+    - get-tenant-worker-defaults
+    - update-tenant-worker-defaults
     - list-mcp-connections
     - get-mcp-connection
     - connect-mcp-connection
@@ -100,6 +103,7 @@ output-options:
     - get-command-log
     - get-platform-config
     - set-blob-store
+    - get-worker-defaults
     - upload-tenant-capability-payload
     - upload-platform-capability-payload
     - abandon-tenant-capability-version
@@ -155,6 +159,10 @@ output-options:
     - rename-thread
     - get-thread
     - post-message
+    - edit-message
+    - delete-message
+    - edit-message-by-id
+    - delete-message-by-id
     - list-thread-subscriptions
     - subscribe-thread
     - unsubscribe-thread

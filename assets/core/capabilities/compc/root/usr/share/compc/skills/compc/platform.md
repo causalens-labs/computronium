@@ -30,8 +30,13 @@ compc platform config get                                               # worker
 ```
 
 - Worker defaults name capabilities by ref and resolve at worker create, so they may load before the push.
-- A deploy never changes defaults a platform already has. `compc platform config reset-worker-defaults` takes the
-  runtime dir's again. `set-worker-defaults --sop-dir DIR` overrides them.
+- They come only from the deploy: each compc replica reads the runtime dir's `defaults/` at start and holds them in
+  memory (base image overridable by `COMPC_DEFAULT_BASE_IMAGE`), so a change is a deploy of another
+  `runtime_dir/defaults`; during blue/green each replica serves its own release's. `compc platform config worker-defaults get` shows them. Every worker inherits
+  the default SOP at each run ([sop.md](sop.md)), so a change to it needs no revision.
+- A tenant's developers and admins set their own, with the same commands under `compc tenants config worker-defaults`
+  (model, tiny model, capabilities, integrations, size), see [workers.md](workers.md). Each fills only a field the
+  creator leaves out; the tenant's capabilities go after these.
 
 ## Tenants and users
 

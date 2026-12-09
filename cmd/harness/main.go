@@ -68,6 +68,8 @@ type config struct {
 	// The lane run --upload-to-compc posts to.
 	CompcURL   string `env:"COMPC_URL"   help:"Computronium base URL, for --upload-to-compc"`
 	CompcToken string `env:"COMPC_TOKEN" help:"the lane run's worker token (cwt_...), for --upload-to-compc and its MCP connections"`
+	// A --rejection-check callback's --models, which harness decide defaults to.
+	Models string `env:"HARNESS_MODELS" help:"harness decide's --models when it is unset"`
 }
 
 // exitError carries an exit code chosen by the command rather than by the error type, and the session whose turn failed.
@@ -76,6 +78,7 @@ type exitError struct {
 	name    string // the error JSON's code, default harness_failure
 	err     error
 	session *harness.Session
+	quiet   bool // no error JSON on stderr, for an exit code that is an answer (harness decide)
 }
 
 func (e exitError) Error() string { return e.err.Error() }
@@ -91,6 +94,9 @@ func main() {
 		return
 	}
 	code, name := exitCode(err)
+	if exit, ok := errors.AsType[exitError](err); ok && exit.quiet {
+		os.Exit(code)
+	}
 	line := map[string]any{"error": err.Error(), "code": name}
 	if exit, ok := errors.AsType[exitError](err); ok && exit.session != nil {
 		line["session_id"] = exit.session.ID
@@ -166,7 +172,7 @@ func newRoot() *cobra.Command {
 		}
 		return nil
 	}
-	root.AddCommand(runCommand(&manager, &cfg), updatesHookCommand(&manager), testHarnessCommand())
+	root.AddCommand(runCommand(&manager, &cfg), updatesHookCommand(&manager), testHarnessCommand(), decideCommand(&cfg))
 	return root
 }
 
@@ -177,8 +183,10 @@ func runCommand(manager *harness.Manager, cfg *config) *cobra.Command {
 	var inputFile, traceTo, logTo, models, mcpServers string
 	var cleanup, template, resumeLatest, upload bool
 	var timeout time.Duration
+	var reject rejection
+	var rejectionFile string
 	cmd := &cobra.Command{
-		Use:   "run [--harness NAME] --model MODEL [--models FILE] [--skills SLUG|PATH,...] [--capability-skills] [--capability-mcp] [--mcp-servers CMD] [--lean] [--effort LEVEL] [--file PATH [--cleanup]] [--template] [--resume ID | --resume-latest [--resume-max-context TOKENS] [--resume-max-age DURATION] [--resume-message TEXT]] [--updates CMD [--updates-interval D] [--updates-max-turns N]] [--check CMD [--check-max-turns N] [--check-failed CMD]] [MESSAGE|-]",
+		Use:   "run [--harness NAME] --model MODEL [--models FILE] [--skills SLUG|PATH,...] [--capability-skills] [--capability-mcp] [--mcp-servers CMD] [--lean [--no-tools]] [--effort LEVEL] [--max-tokens N] [--file PATH [--cleanup]] [--template] [--resume ID | --resume-latest [--resume-max-context TOKENS] [--resume-max-age DURATION] [--resume-message TEXT]] [--updates CMD [--updates-interval D] [--updates-max-turns N]] [--check CMD [--check-max-turns N] [--check-failed CMD]] [--rejection-check FILE] [MESSAGE|-]",
 		Args:  cobra.MaximumNArgs(1),
 		Short: "Run one turn in the foreground and print the session (with its id) when it ends",
 		Long: `Run a turn with a positional message (or - for stdin), or --file PATH, and print the session as JSON when it ends.
@@ -197,8 +205,8 @@ provider's native one (anthropic claude, openai codex, google and openai-compati
 param as --effort (--effort is then refused) and, for an openai-compatible provider on pi or opencode, a provider "custom"
 registered per session, its key read from the env key the provider's api_key_env names. No key is checked: the env configures
 the harness's auth (compc secrets exec --granted adds a worker's), and a missing key fails the turn with the harness's auth
-error. For codex, OPENAI_BASE_URL becomes its openai_base_url config. The session keeps the env and provider (model_config, its
-dir's model.json), so its later turns run as it started, except the effort: a resumed run takes the run's. Without --models,
+error. For codex, OPENAI_BASE_URL becomes its openai_base_url config. A "kind": "decision" model of FILE never runs as
+--model: it is called by its key, e.g. by the rejection check. The session keeps the env and provider (model_config, its dir's model.json), so its later turns run as it started, except the effort: a resumed run takes the run's. Without --models,
 --model is passed to the harness as is.
 --resume-latest resumes the newest session in the store (by creation) matching the harness, model (after --models) and
 model_config given, when the policy allows, else starts a new session from this run's own --harness/--model/--system-prompt/--skills/--lean/--effort/--cwd. A
@@ -237,12 +245,19 @@ own coding-agent prompt instead of being appended to it, the tools are a shell a
 need), and nothing ambient loads: no context files (AGENTS.md, CLAUDE.md), project settings, bundled skills, web
 search or claude's other MCP servers. The session's --skills and --capability-mcp servers still apply. It cuts a simple turn from 15-20k input tokens to 1-7k on claude
 and codex. Every run, lean or not, turns off the harness's telemetry and update and version checks.
+--max-tokens N caps the model's output tokens per response for this run: claude by CLAUDE_CODE_MAX_OUTPUT_TOKENS, pi and
+opencode as the output limit of the custom provider a --models openai-compatible model registers. codex has no cap, and pi
+and opencode built-in models take their own catalog's: those warn on stderr and run uncapped.
+--no-tools (new sessions, with --lean) gives the model no tools at all (no skills or MCP servers either) and links no skills, for a one-shot answer such as
+a thread title; the harness's skills dir is left alone, so it can run beside another session.
 
 --template replaces each {{sh: CMD}} in the message and system prompt (CMD is everything up to the next }}) with
 CMD's stdout, trailing newlines trimmed and cut at 128 KiB with a note; {{{{ is a literal {{ and any other {{ is an
 error. Each CMD runs once, in order, before the turn, with /bin/sh -c in --cwd (default current) and the run's env, and
 its output is not expanded again. A CMD that exits non-zero or runs past 60s expands to a note telling the model it
 failed and to tell the user, so the turn still runs.
+HARNESS_PREVIOUS_PROMPT_AT is, for a session resumed by --resume-latest, when its last run's message was built (RFC 3339),
+and empty otherwise, so a CMD can print only what changed since (compc memory show --changed-since).
   harness run --harness pi --model M --template "The diff:
 
   {{sh: git diff HEAD~1}}
@@ -252,7 +267,7 @@ failed and to tell the user, so the turn still runs.
 arrive; a write failure warns on stderr and keeps the exit code. --timeout cancels the run, with any --updates turns, after that long
 (default: only the runtime limit applies).
 --upload-to-compc posts the turn into the lane run of COMPC_TOKEN (compc lanes emit) as it runs: each assistant message as a
-text element, its plaintext reasoning (pi, opencode) as a thinking element and each tool call as a tool_call element with name, input and tool_id when it starts, its output and is_error added when it ends (posted whole when the harness reports it only finished); a claude subagent's elements also carry parent, the
+text element, its plaintext reasoning (pi, opencode) as a thinking element (claude's thinking has no text: a claude thinking block with text is a mislabelled reply and posts as text) and each tool call as a tool_call element with name, input and tool_id when it starts, its output and is_error added when it ends (posted whole when the harness reports it only finished); a claude subagent's elements also carry parent, the
 tool_id of the call that spawned it. Uploads are best effort and never fail the turn: a failed post is retried in order (1s doubling to 30s, an Idempotency-Key per element so Computronium
 writes it once; a 4xx but 408 and 429 drops it), and after the turn the rest gets 15s, even when cancelled; what is left is an upload_incomplete warning on stderr, keeping the exit
 code. The run's exit 0 checkpoints the elements.
@@ -274,7 +289,31 @@ and no --check-failed. The printed session has check: {passed, broken, turns (ex
 failing output)}. No check follows a
 failed, cancelled or timed out turn.
   harness run --harness claude --model sonnet --check 'go test ./... 2>&1 | tail -50' \
-    --check-failed 'cat > check-failed.txt' 'Fix the failing tests'`,
+    --check-failed 'cat > check-failed.txt' 'Fix the failing tests'
+--rejection-check FILE gates the run before its first turn. FILE is YAML, strictly parsed:
+  question: Does the user ask for medical advice?  # required, the yes/no question about the conversation
+  threshold: 0.2                                   # default 0.5, P(yes) above it rejects; above 0 and below 1
+  reply: This is not permitted with this model.    # default "This request was rejected by a pre-run check."
+  callback: CMD                                    # optional, runs when the question passes
+  transcript: messages                             # default; full adds tool calls and results
+  model: decide                                    # the decision model's key in --models, default its only one
+The decision model gets the question about the conversation so far, the session's user messages and assistant replies
+(plus tool calls and results with transcript: full) and the run's message (after --template and --resume-message) as plain
+text, cut from the start to about 200k tokens. P(yes) above threshold rejects the run. The callback then runs with
+/bin/sh -c in the session's cwd, the same text on stdin, the run's env plus HARNESS_SESSION_ID and HARNESS_MODELS
+(--models, which harness decide defaults to), for at most 60s: exit 0 allows the run, exit 1 rejects it, its trimmed
+stderr (else reply) being the reply. A rejected run never starts the harness: its turn records the message, a system message saying why and the reply, which prints and uploads as the turn's
+assistant message, and the run exits 0 with no --updates or --check turns. The harness's own conversation
+never gets the turn, so later turns' model does not see it, and --resume-latest passes over a session whose turns were
+all rejected. A check that fails rejects too, with a reply saying so: an unreadable or invalid FILE, no --models, a
+model: that is not a decision model of --models (or no model: when --models has none or several), an API error, a
+timeout, or a callback that cannot run or exits other than 0 or 1 (127 for a typo, 2 for a failed harness decide). Its
+error, the callback's stderr included, goes only to stderr and the turn's system message. A google provider's decision
+model is called on the Gemini Decisions API with GEMINI_API_KEY, an openai-compatible one on {base_url}/systemone with
+its api_key_env, read from the run's env. With --resume ID, --models is allowed with --rejection-check, for its model. A JSON log line on stderr gives the check's p_yes, latency and reason;
+harness decide asks a question on its own, e.g. as the callback. The check is a filter, not a security boundary: whoever can edit FILE, or
+the harness binary, can drop it.
+  harness run --models models.json --model default --rejection-check rejection_check.yaml "$message"`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cleanup && inputFile == "" {
 				return errors.New("--cleanup requires --file")
@@ -296,6 +335,9 @@ failed, cancelled or timed out turn.
 			} else if cmd.Flags().Changed("check-max-turns") || cmd.Flags().Changed("check-failed") {
 				return errors.New("--check-max-turns and --check-failed require --check")
 			}
+			if request.NoTools && (!request.Lean || request.Resume != "" || resumeLatest || len(request.Skills) > 0 || request.CapabilitySkills || request.CapabilityMCP || mcpServers != "") {
+				return errors.New("--no-tools requires --lean and a new session without skills or MCP servers")
+			}
 			if !resumeLatest && (cmd.Flags().Changed("resume-max-context") || cmd.Flags().Changed("resume-max-age") || cmd.Flags().Changed("resume-message")) {
 				return errors.New("--resume-max-context, --resume-max-age and --resume-message require --resume-latest")
 			}
@@ -307,7 +349,8 @@ failed, cancelled or timed out turn.
 			}
 			if request.Resume != "" {
 				for _, name := range []string{"harness", "model", "models", "system-prompt", "cwd", "skills", "capability-skills", "capability-mcp", "mcp-servers", "lean"} {
-					if cmd.Flags().Changed(name) {
+					// --models then only gives the rejection check's decision model.
+					if cmd.Flags().Changed(name) && (name != "models" || rejectionFile == "") {
 						return fmt.Errorf("--%s cannot be combined with --resume: the session keeps its own", name)
 					}
 				}
@@ -331,7 +374,7 @@ failed, cancelled or timed out turn.
 				defer cancel()
 			}
 			var err error
-			if models != "" {
+			if models != "" && request.Resume == "" {
 				if request, err = harness.UseModels(request, models); err != nil {
 					return err
 				}
@@ -362,6 +405,17 @@ failed, cancelled or timed out turn.
 			if up != nil {
 				up.start(ctx)
 				hooks.Events, hooks.HarnessSessionID = up.event, up.sessionID
+			}
+			if rejectionFile != "" {
+				reject.check, reject.err = loadRejectionCheck(rejectionFile)
+				if reject.err == nil {
+					reject.client, reject.err = decisionClient(models, reject.check.Model)
+				}
+				reject.logger, reject.stderr = manager.Logger, cmd.ErrOrStderr()
+				if models != "" {
+					reject.models, _ = filepath.Abs(models) //nolint:errcheck // a relative path fails only without a cwd, as the run does.
+				}
+				request.Gate = reject.gate
 			}
 			session, err := manager.Run(ctx, request, hooks)
 			cause := context.Cause(ctx)
@@ -407,6 +461,7 @@ failed, cancelled or timed out turn.
 	cmd.Flags().StringVar(&check.Cmd, "check", "", "shell command that must exit 0 for the run to end; its output is the message of another turn otherwise")
 	cmd.Flags().IntVar(&check.MaxTurns, "check-max-turns", 3, "with --check, the most extra turns a run takes for a failing check")
 	cmd.Flags().StringVar(&check.Failed, "check-failed", "", "with --check, shell command run once when the check still fails after --check-max-turns, the last output on stdin")
+	cmd.Flags().StringVar(&rejectionFile, "rejection-check", "", "YAML file of a yes/no question the decision model answers about the conversation before the run, rejecting it on yes (see above)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 0, "cancel the run, with any --updates turns, after this long (default: the runtime limit applies)")
 	cmd.Flags().StringVar(&request.Harness, "harness", "", "claude, codex, pi, opencode or test (required for a new session, unless --models gives the model's or the provider's native one; empty is unset)")
 	cmd.Flags().StringVar(&request.Model, "model", "", "a key of --models, else a model passed to the harness as is (required for a new session)")
@@ -418,6 +473,8 @@ failed, cancelled or timed out turn.
 	cmd.Flags().BoolVar(&request.CapabilityMCP, "capability-mcp", false, "run the MCP servers of the capabilities in HARNESS_CAPABILITIES_DIR, with their secrets set in the env (new sessions)")
 	cmd.Flags().StringVar(&mcpServers, "mcp-servers", "", "shell command printing a JSON array of further MCP servers to run (new sessions)")
 	cmd.Flags().BoolVar(&request.Lean, "lean", false, "replace the harness's coding-agent prompt, tools and ambient context with --system-prompt, a shell and file reading")
+	cmd.Flags().Int64Var(&request.MaxTokens, "max-tokens", 0, "cap the model's output tokens per response: claude CLAUDE_CODE_MAX_OUTPUT_TOKENS, pi and opencode a custom provider's model limit; codex and built-in pi or opencode models warn (0: unset)")
+	cmd.Flags().BoolVar(&request.NoTools, "no-tools", false, "with --lean, give the model no tools and link no skills (new sessions without skills or MCP servers)")
 	cmd.Flags().StringVar(&request.Effort, "effort", "", "reasoning effort passed verbatim: claude --effort, codex model_reasoning_effort, pi --thinking, opencode --model M#EFFORT (default the harness's, on a resume the session's; with --models, the model's effort param)")
 	return cmd
 }
@@ -455,15 +512,15 @@ func turnOutcome(session harness.Session, cause error) error {
 	switch session.Status {
 	case harness.StatusRunning, harness.StatusSucceeded:
 	case harness.StatusCancelled:
-		return exitError{code: 1, name: "", err: fmt.Errorf("session %s turn cancelled: %w", session.ID, cause), session: &session}
+		return exitError{code: 1, name: "", err: fmt.Errorf("session %s turn cancelled: %w", session.ID, cause), session: &session, quiet: false}
 	case harness.StatusTimedOut:
-		return exitError{code: 6, name: "timeout", err: errors.New(session.Error.Message), session: &session}
+		return exitError{code: 6, name: "timeout", err: errors.New(session.Error.Message), session: &session, quiet: false}
 	case harness.StatusFailed:
 		code := 5
 		if session.Error.Retriable {
 			code = 75
 		}
-		return exitError{code: code, name: "", err: fmt.Errorf("session %s failed: %s", session.ID, session.Error.Message), session: &session}
+		return exitError{code: code, name: "", err: fmt.Errorf("session %s failed: %s", session.ID, session.Error.Message), session: &session, quiet: false}
 	}
 	return nil
 }

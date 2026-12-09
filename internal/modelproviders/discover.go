@@ -115,7 +115,7 @@ func discoverAnthropic(ctx context.Context, client *http.Client, env map[string]
 			return nil, err
 		}
 		for _, m := range page.Data {
-			classes = append(classes, ModelClass{ID: m.ID, Parameters: effortParameter(anthropicEfforts(m.Capabilities.Effort))})
+			classes = append(classes, ModelClass{ID: m.ID, Parameters: effortParameter(anthropicEfforts(m.Capabilities.Effort)), Kind: KindLLM})
 		}
 		if !page.HasMore || page.LastID == "" {
 			break
@@ -166,18 +166,19 @@ func discoverOpenAI(ctx context.Context, client *http.Client, base, key string, 
 		if openAI && slices.ContainsFunc(openAISkip, func(s string) bool { return strings.Contains(m.ID, s) }) {
 			continue
 		}
-		classes = append(classes, ModelClass{ID: m.ID, Parameters: []Parameter{}})
+		classes = append(classes, ModelClass{ID: m.ID, Parameters: []Parameter{}, Kind: KindLLM})
 	}
 	return classes, nil
 }
 
-// discoverGoogle pages through the Gemini API's models that generate content; one that thinks takes pi's thinking levels.
+// discoverGoogle pages through the Gemini API's models that generate content, one that thinks taking pi's thinking levels,
+// and adds gemini-decision-1, which the Decisions API serves and the listing leaves out.
 func discoverGoogle(ctx context.Context, client *http.Client, key string) ([]ModelClass, error) {
 	if key == "" {
 		return nil, fmt.Errorf("%w: GEMINI_API_KEY", ErrMissingKey)
 	}
 	header := http.Header{"X-Goog-Api-Key": {key}}
-	classes := []ModelClass{}
+	classes := []ModelClass{{ID: GeminiDecisionModel, Parameters: []Parameter{}, Kind: KindDecision}}
 	token := ""
 	for range maxPages {
 		var page struct {
@@ -203,7 +204,7 @@ func discoverGoogle(ctx context.Context, client *http.Client, key string) ([]Mod
 			if m.Thinking {
 				levels = googleEfforts
 			}
-			classes = append(classes, ModelClass{ID: strings.TrimPrefix(m.Name, "models/"), Parameters: effortParameter(levels)})
+			classes = append(classes, ModelClass{ID: strings.TrimPrefix(m.Name, "models/"), Parameters: effortParameter(levels), Kind: KindLLM})
 		}
 		if page.NextPageToken == "" {
 			break

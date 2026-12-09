@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -29,7 +31,7 @@ const guestGateway = "100.96.0.1"
 
 // personalUse says what this launcher is for and where production setup is; it opens every run and the help.
 const personalUse = "Note: this runs Computronium in the foreground, for personal use and trials.\n" +
-	"For production, run it in containers: see ~/computronium/app/compose.yaml."
+	"For production, see ~/computronium/app/compose.yaml."
 
 // childNames are the children's names, as their pid files and logs are named.
 var childNames = []string{"postgres", "satchelfs_service", "sandbox_service", "compc_service"}
@@ -77,9 +79,15 @@ func run(ctx context.Context, dir string) error {
 	if _, statErr := os.Stat(filepath.Join(dir, "postgres", "PG_VERSION")); len(env) == 0 && statErr == nil {
 		return fmt.Errorf("%s is missing but %s has data: restore it, or delete %s to start over", secretsPath, dir, dir)
 	}
+	// Before the questions: a child on a taken port fails its start, or its probe reaches the other program and a service
+	// migrates another stack's database.
+	if err = portsFree(ctx, childAddrs(env[keyListen])); err != nil {
+		return err
+	}
 	// The first run, or one an earlier first run did not finish, asks only for what is not saved yet.
 	first := env[keySetupDone] == ""
-	a := answers{username: "", password: "", listen: env[keyListen]}
+	saved := env[keyListen]
+	a := answers{username: "", password: "", listen: saved}
 	if needAdmin := first && env[keyCompcToken] == ""; needAdmin || a.listen == "" {
 		if err = onTerminal(ctx, func() {}, func() error { return ask(&a, a.listen == "", needAdmin) }); err != nil {
 			return err
@@ -91,6 +99,12 @@ func run(ctx context.Context, dir string) error {
 	}
 	if err = writeEnv(secretsPath, env); err != nil {
 		return err
+	}
+	// A first run learns compc's address only from the question, after the loopback check.
+	if a.listen != saved {
+		if err = portsFree(ctx, childAddrs(a.listen)); err != nil {
+			return err
+		}
 	}
 	if err = initPostgres(ctx, bundle, filepath.Join(dir, "postgres"), env[keyPGPassword], filepath.Join(logs, "postgres.log")); err != nil {
 		return err
@@ -179,6 +193,44 @@ func services(bundle, dir string, env map[string]string) []child {
 			"COMPC_GUEST_GATEWAY=" + guestGateway, "COMPC_RUNTIME_DIR=" + filepath.Join(bundle, "runtime_dir"),
 		}},
 	}
+}
+
+// childAddrs are where the children listen: loopback, which the probes use, and compc's saved address.
+func childAddrs(listen string) []string {
+	var addrs []string
+	for _, port := range []int{portPostgres, portSatchelfs, portSandbox, portCompc} {
+		addrs = append(addrs, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	}
+	if listen != "" && listen != "127.0.0.1" {
+		addrs = append(addrs, net.JoinHostPort(listen, strconv.Itoa(portCompc)))
+	}
+	return addrs
+}
+
+// portsFree fails, naming them, when another program holds any of addrs. It dials as well as binds: macOS lets a
+// loopback bind share a port a wildcard listener holds.
+func portsFree(ctx context.Context, addrs []string) error {
+	var busy []string
+	for _, addr := range addrs {
+		l, err := new(net.ListenConfig).Listen(ctx, "tcp", addr)
+		if err == nil {
+			_ = l.Close() //nolint:errcheck // only whether it binds matters.
+		}
+		dialCtx, cancel := context.WithTimeout(ctx, time.Second)
+		conn, dialErr := new(net.Dialer).DialContext(dialCtx, "tcp", addr)
+		cancel()
+		if dialErr == nil {
+			_ = conn.Close() //nolint:errcheck // only whether it connects matters.
+		}
+		if errors.Is(err, syscall.EADDRINUSE) || dialErr == nil {
+			busy = append(busy, addr)
+		}
+	}
+	if len(busy) == 0 {
+		return nil
+	}
+	return fmt.Errorf("another program is listening on %s, which Computronium needs: stop it and start again; "+
+		"lsof -nP -iTCP:7300-7303 -sTCP:LISTEN (or ss -ltnp) shows what it is", strings.Join(busy, ", "))
 }
 
 // deleteVMs deletes the VMs a stopped sandbox_service leaves, such as idle kept ones, which it deletes itself only at its next start.

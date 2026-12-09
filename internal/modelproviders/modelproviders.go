@@ -36,6 +36,13 @@ const (
 	HarnessOpencode = "opencode"
 )
 
+// Model class kinds: an llm generates text and runs a harness; a decision model (System One) returns probabilities over
+// options a caller gives and generates no text, so it cannot drive an agent loop.
+const (
+	KindLLM      = "llm"
+	KindDecision = "decision"
+)
+
 // ParamEffort is the parameter every harness passes as its reasoning effort, the only one ForHarness maps.
 const ParamEffort = "effort"
 
@@ -70,6 +77,8 @@ type Parameter struct {
 type ModelClass struct {
 	ID         string      `json:"id"`
 	Parameters []Parameter `json:"parameters"`
+	// Kind is KindLLM or KindDecision; empty is KindLLM.
+	Kind string `json:"kind,omitempty"`
 }
 
 // Model is a model class of a provider with its parameters chosen: a string choice or a number each.
@@ -81,7 +90,12 @@ type Model struct {
 	ProviderRef string `json:"provider_ref,omitempty"`
 	// Harness runs it unless harness run's --harness is set, the provider's native one when empty.
 	Harness string `json:"harness,omitempty"`
+	// Kind is its class's kind, empty for KindLLM; a KindDecision model is called (ForDecision), never run by a harness.
+	Kind string `json:"kind,omitempty"`
 }
+
+// IsDecision is whether m is a decision model.
+func (m Model) IsDecision() bool { return m.Kind == KindDecision }
 
 var (
 	envKey    = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`)
@@ -142,6 +156,9 @@ func (c ModelClass) Validate() error {
 	if c.ID == "" || len(c.ID) > 256 || strings.ContainsFunc(c.ID, unicode.IsSpace) {
 		return fmt.Errorf("model class id %q must be 1 to 256 characters without spaces", c.ID)
 	}
+	if err := checkKind(c.Kind); err != nil {
+		return fmt.Errorf("model class %s: %w", c.ID, err)
+	}
 	seen := map[string]bool{}
 	for _, p := range c.Parameters {
 		if !paramName.MatchString(p.Name) {
@@ -180,6 +197,9 @@ func (m Model) Validate(class *ModelClass) error {
 	if m.ProviderRef != "" && !providerRef.MatchString(m.ProviderRef) {
 		return fmt.Errorf("model %s provider_ref %q must be platform:slug or tenant:slug", m.ID, m.ProviderRef)
 	}
+	if err := checkKind(m.Kind); err != nil {
+		return fmt.Errorf("model %s: %w", m.ID, err)
+	}
 	if m.Harness != "" && !slices.Contains([]string{HarnessClaude, HarnessCodex, HarnessPi, HarnessOpencode}, m.Harness) {
 		return fmt.Errorf("model %s harness %q is not claude, codex, pi or opencode", m.ID, m.Harness)
 	}
@@ -189,6 +209,9 @@ func (m Model) Validate(class *ModelClass) error {
 		}
 		if class.ID != m.ID {
 			return fmt.Errorf("model %s is not of class %s", m.ID, class.ID)
+		}
+		if cmp.Or(class.Kind, KindLLM) != cmp.Or(m.Kind, KindLLM) {
+			return fmt.Errorf("model %s is of kind %s, its class %s", m.ID, cmp.Or(m.Kind, KindLLM), cmp.Or(class.Kind, KindLLM))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(m.Params)) {
@@ -214,6 +237,14 @@ func (m Model) Validate(class *ModelClass) error {
 		case len(p.Choices) == 0 && (p.Min != nil && n < *p.Min || p.Max != nil && n > *p.Max):
 			return fmt.Errorf("model %s param %s %g is outside %g to %g", m.ID, name, n, *p.Min, *p.Max)
 		}
+	}
+	return nil
+}
+
+// checkKind refuses a kind other than empty, KindLLM and KindDecision.
+func checkKind(kind string) error {
+	if kind != "" && kind != KindLLM && kind != KindDecision {
+		return fmt.Errorf("kind %q is not %s or %s", kind, KindLLM, KindDecision)
 	}
 	return nil
 }

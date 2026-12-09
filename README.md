@@ -69,10 +69,13 @@ is kept.
 
 The launcher runs in the foreground and is meant for personal use and trials. For production on Linux, run the same
 install with Docker Compose or rootful Podman Compose. [`compose.yaml`](compose.yaml), also at
-`~/computronium/app/compose.yaml`, runs PostgreSQL, the server and both nodes in stock images, with the binaries mounted
-from `~/computronium/app`, so there are no images to build. Unlike the launcher, these containers run as root. Its
-header has the setup steps. Copy it next to `app/` and edit it to fit your setup, for example ports, node sizes or a
-TLS proxy. Install with `--no-start` so the launcher does not start too. Each service gets only the secrets it needs.
+`~/computronium/app/compose.yaml`, runs PostgreSQL, the server and the storage node in stock images, with the binaries
+mounted from `~/computronium/app`, so there are no images to build. Unlike the launcher, these containers run as root.
+The sandbox runs on the host as your user, from the systemd unit
+[`computronium-sandbox@.service`](computronium-sandbox@.service). The compose file's header has the setup steps. Copy
+it next to `app/` and edit it to fit your setup, for example ports or a TLS proxy. Install with `--no-start` so the
+launcher does not start too. Each service gets only the secrets it needs. More hosts, server replicas and backups:
+[Production installation](https://computronium.causalens.com/docs/production.html).
 
 ## What's in this repo
 

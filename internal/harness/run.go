@@ -48,6 +48,10 @@ type Request struct {
 	// Effort is the reasoning effort passed verbatim to the harness, or empty for the harness's default; on a resume, empty
 	// keeps the session's.
 	Effort string
+	// MaxTokens caps the model's output tokens per response (0: the harness's default); see capsOutput. Each run sets its own.
+	MaxTokens int64
+	// NoTools, with Lean, gives the model no tools at all and links no skills, for one-shot answers (harness run --no-tools).
+	NoTools bool
 	// ModelConfig is the env and provider (pi, opencode) of the --models model UseModels found for Model, which every turn gets.
 	ModelConfig *ModelConfig
 	// Resume is the ID of the session to continue; its own harness, model, prompt, working directory, skills, MCP servers
@@ -62,10 +66,16 @@ type Request struct {
 	ResumeMaxAge time.Duration
 	// ResumeMessage is the message when a session is resumed; Message is then used only for a new session.
 	ResumeMessage string
+	// ResumedPromptedAt is the resumed session's PromptedAt, which ResolveResume sets; nil for a new session or one without it.
+	ResumedPromptedAt *time.Time
+	// PromptedAt is when the message was built, kept as the session's PromptedAt; nil is when the run starts.
+	PromptedAt *time.Time
 	// Updates, when set, hands lane updates to this run's turns, new or resumed; its Cwd is the session's.
 	Updates *Updates
 	// Check, when set, gates the run's end on a command; see Check.
 	Check *Check
+	// Gate, when set, gates the run's start; see Gate.
+	Gate Gate
 }
 
 // Hooks observe a turn as it runs.
@@ -157,13 +167,38 @@ func (m Manager) Run(ctx context.Context, request Request, hooks Hooks) (Session
 		u.Cwd = session.Cwd
 		session.Updates = &u
 	}
+	session.MaxTokens = request.MaxTokens
+	if session.MaxTokens > 0 && !capsOutput(session.Harness, session.ModelConfig) {
+		m.Logger.Warn("--max-tokens has no effect: the harness takes no output limit for this model", "harness", session.Harness, "model", session.Model)
+	}
+	session.PromptedAt = request.PromptedAt
+	if session.PromptedAt == nil {
+		now := time.Now().UTC()
+		session.PromptedAt = &now
+	}
 	err = m.Store.writeUpdates(session.ID, session.Updates)
-	if err == nil {
+	var rejection *Rejection
+	if err == nil && request.Gate != nil {
+		rejection = request.Gate(ctx, session, request.Message)
+		// A cancel cut the check short, so its rejection says nothing and no turn is recorded.
+		if ctx.Err() != nil {
+			err = fmt.Errorf("run cancelled during its pre-run check: %w", context.Cause(ctx))
+			if fresh {
+				err = errors.Join(err, os.RemoveAll(m.Store.sessionDir(session.ID)))
+			}
+			return Session{}, errors.Join(err, unlock())
+		}
+	}
+	switch {
+	case err != nil:
+	case rejection != nil:
+		session, err = m.rejectTurn(session, request.Message, *rejection, hooks) //nolint:contextcheck // SQLite waits are bounded.
+	default:
 		session, err = m.runTurn(ctx, session, request.Message, hooks)
 	}
 	// After each successful turn, pending updates (the stop check), else a failing --check, are the message of another.
 	updateTurns := 0
-	for err == nil && session.Status == StatusSucceeded && ctx.Err() == nil {
+	for rejection == nil && err == nil && session.Status == StatusSucceeded && ctx.Err() == nil {
 		message := ""
 		if session.Updates != nil && updateTurns < session.Updates.MaxTurns {
 			if message, err = m.checkUpdates(ctx, session.ID, true); err != nil {
@@ -184,7 +219,7 @@ func (m Manager) Run(ctx context.Context, request Request, hooks Hooks) (Session
 		session, err = m.runTurn(ctx, session, message, hooks)
 	}
 	// A cancel may have cut a stop check or --check off after it consumed updates, so the run must not end succeeded.
-	if err == nil && (session.Updates != nil || request.Check != nil) && session.Status == StatusSucceeded && ctx.Err() != nil {
+	if err == nil && rejection == nil && (session.Updates != nil || request.Check != nil) && session.Status == StatusSucceeded && ctx.Err() != nil {
 		session = m.finish(session, session.Turns[len(session.Turns)-1], StatusCancelled, nil)
 		err = m.Store.write(session) //nolint:contextcheck // SQLite waits are bounded, and the record must survive a cancel.
 	}
@@ -234,16 +269,18 @@ func (m Manager) begin(request Request) (Session, func() error, error) {
 	if err == nil {
 		err = m.Store.writeMCPServers(id.String(), servers)
 	}
-	if err == nil {
+	// A tool-less session leaves the harness's skills dir to the sessions beside it.
+	if err == nil && !request.NoTools {
 		err = m.linkSkills(m.SkillLinks[request.Harness], links)
 	}
 	if err != nil {
 		return Session{}, nil, errors.Join(err, os.RemoveAll(m.Store.sessionDir(id.String())))
 	}
 	session := Session{
-		ID: id.String(), Harness: request.Harness, Model: request.Model, SystemPrompt: request.SystemPrompt,
+		MaxTokens: 0,
+		ID:        id.String(), Harness: request.Harness, Model: request.Model, SystemPrompt: request.SystemPrompt,
 		Cwd: request.Cwd, Status: StatusRunning, HarnessSessionID: "", CreatedAt: time.Now().UTC(),
-		Turns: nil, Error: nil, Skills: nil, Lean: request.Lean, Effort: request.Effort, ModelConfig: request.ModelConfig, MCPServers: servers, Updates: nil, Check: nil,
+		PromptedAt: nil, Turns: nil, Error: nil, Skills: nil, Lean: request.Lean, NoTools: request.NoTools, Effort: request.Effort, ModelConfig: request.ModelConfig, MCPServers: servers, Updates: nil, Check: nil,
 	}
 	for _, s := range skills {
 		session.Skills = append(session.Skills, s.dir)
@@ -303,6 +340,9 @@ func (m Manager) runTurn(ctx context.Context, session Session, message string, h
 	// The caller's env wins over the model's, so a user's secrets and base URLs configure the harness.
 	under := append(harnessEnv(session), session.ModelConfig.env()...)
 	over := m.sessionEnv(session)
+	if session.Harness == "claude" && session.MaxTokens > 0 {
+		over = append(over, "CLAUDE_CODE_MAX_OUTPUT_TOKENS="+strconv.FormatInt(session.MaxTokens, 10))
+	}
 	if session.Updates != nil {
 		// updates-hook finds the session in this store, whatever the caller's HARNESS_DIR.
 		dir, err := filepath.Abs(m.Store.Dir)
@@ -484,6 +524,9 @@ func (m Manager) command(session Session) []string {
 		for _, c := range codexLeanConfig {
 			argv = append(argv, "--config", c)
 		}
+		if session.NoTools {
+			argv = append(argv, "--config", "features.shell_tool=false", "--config", "include_apply_patch_tool=false", "--config", "tools.view_image=false")
+		}
 	case session.SystemPrompt != "" && len(session.SystemPrompt) <= inlinePromptLimit:
 		argv = append(argv, "--config", "developer_instructions="+tomlString(session.SystemPrompt))
 	}
@@ -534,10 +577,13 @@ func (m Manager) piCommand(bin string, session Session) []string {
 func (m Manager) piArgv(bin string, session Session) []string {
 	if session.Lean {
 		// An MCP tool no --tools entry names is never declared to the model.
-		argv := []string{
-			bin, "--mode", "json", "--session-id", session.ID, "--model", session.Model, "--system-prompt", m.promptPath(session.ID),
-			"--tools", strings.Join(append([]string{"bash", "read"}, piMCPTools(session)...), ","), "--no-context-files", "--no-skills", "--no-extensions", "--no-prompt-templates", "--no-themes",
+		tools := []string{"--tools", strings.Join(append([]string{"bash", "read"}, piMCPTools(session)...), ",")}
+		if session.NoTools {
+			tools = []string{"--no-tools"}
 		}
+		argv := append([]string{bin, "--mode", "json", "--session-id", session.ID, "--model", session.Model, "--system-prompt", m.promptPath(session.ID)},
+			tools...)
+		argv = append(argv, "--no-context-files", "--no-skills", "--no-extensions", "--no-prompt-templates", "--no-themes")
 		for _, dir := range session.Skills {
 			argv = append(argv, "--skill", dir)
 		}
@@ -558,8 +604,11 @@ var codexLeanConfig = []string{
 	"features.apps=false", "features.plugins=false", "features.remote_plugin=false", "features.plugin_discovery_prefetch=false",
 }
 
-// claudeLeanTools are a shell and file reading, plus the Skill tool when the session has skills.
+// claudeLeanTools are a shell and file reading, plus the Skill tool when the session has skills, or none with NoTools.
 func claudeLeanTools(session Session) string {
+	if session.NoTools {
+		return ""
+	}
 	if len(session.Skills) > 0 {
 		return "Bash,Read,Skill"
 	}
@@ -567,11 +616,16 @@ func claudeLeanTools(session Session) string {
 }
 
 // harnessEnv goes under the caller's env: no telemetry, update or version checks, which only slow a one-shot turn, and
-// for a lean claude no bundled skills.
+// for a lean claude no bundled skills. claude -p stops background subagents still running 10 minutes after the main
+// agent's last turn; an hour lets a long subagent finish, under the turn's own inactivity and runtime limits. Subagents
+// start no subagents of their own.
 func harnessEnv(session Session) []string {
 	switch session.Harness {
 	case "claude":
-		env := []string{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"}
+		env := []string{
+			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=3600000",
+			"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1",
+		}
 		if session.Lean {
 			env = append(env, "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1", "CLAUDE_CODE_DISABLE_CLAUDE_API_SKILL=1")
 		}
@@ -704,11 +758,10 @@ func (m Manager) writeOpencodeConfig(session Session) error {
 	switch {
 	case session.Lean:
 		// An agent replacing the prompt, whose denied tools are left out of the request; session skills by their link names.
-		rules := []opencodeRule{
-			{Action: "*", Resource: "*", Effect: "deny"},
-			{Action: "shell", Resource: "*", Effect: "allow"},
-			{Action: "read", Resource: "*", Effect: "allow"},
-			{Action: "external_directory", Resource: "*", Effect: "allow"},
+		rules := []opencodeRule{{Action: "*", Resource: "*", Effect: "deny"}}
+		if !session.NoTools {
+			rules = append(rules, opencodeRule{Action: "shell", Resource: "*", Effect: "allow"}, opencodeRule{Action: "read", Resource: "*", Effect: "allow"},
+				opencodeRule{Action: "external_directory", Resource: "*", Effect: "allow"})
 		}
 		for _, name := range skillNames(session) {
 			rules = append(rules, opencodeRule{Action: "skill", Resource: name, Effect: "allow"})

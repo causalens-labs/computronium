@@ -41,10 +41,10 @@ func (c *Client) CancelThread(ctx context.Context, tenant, worker string, thread
 	return c.do(ctx, http.MethodPost, apiPath("tenants", tenant, "workers", worker, "threads", strconv.Itoa(int(thread)), "cancel"), nil, nil)
 }
 
-// RenameThread sets a thread's title.
-func (c *Client) RenameThread(ctx context.Context, tenant, worker string, thread int32, title string) (Thread, error) {
+// RenameThread sets a thread's title; auto only replaces a default title, once.
+func (c *Client) RenameThread(ctx context.Context, tenant, worker string, thread int32, title string, auto bool) (Thread, error) {
 	path := apiPath("tenants", tenant, "workers", worker, "threads", strconv.Itoa(int(thread)), "rename")
-	return call[Thread](ctx, c, http.MethodPost, path, RenameThreadInBody{Title: title})
+	return call[Thread](ctx, c, http.MethodPost, path, RenameThreadInBody{Title: title, Auto: &auto})
 }
 
 // GetThread returns a thread of worker's board with a page of its messages, oldest first.
@@ -95,6 +95,16 @@ func (t ThreadRef) path(more ...string) string {
 		return apiPath(append([]string{"tenants", t.Tenant, "threads", t.ID}, more...)...)
 	}
 	return apiPath(append([]string{"tenants", t.Tenant, "workers", t.Worker, "threads", strconv.Itoa(int(t.Number))}, more...)...)
+}
+
+// EditMessage replaces the body of the caller's own post on a thread, keeping its contexts.
+func (c *Client) EditMessage(ctx context.Context, t ThreadRef, message, body string) (Message, error) {
+	return call[Message](ctx, c, http.MethodPatch, t.path("messages", message), MessageEdit{Body: body})
+}
+
+// DeleteMessage deletes the caller's own post on a thread, leaving a tombstone.
+func (c *Client) DeleteMessage(ctx context.Context, t ThreadRef, message string) (Message, error) {
+	return call[Message](ctx, c, http.MethodDelete, t.path("messages", message), nil)
 }
 
 // ListThreadSubscriptions lists a page of a thread's subscriptions, oldest first.

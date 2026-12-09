@@ -38,9 +38,11 @@ type Session struct {
 	Model        string   `json:"model"`
 	SystemPrompt string   `json:"system_prompt,omitempty"`
 	Cwd          string   `json:"cwd"`
-	Skills       []string `json:"skills,omitempty"` // absolute Agent Skill dirs every turn gets
-	Lean         bool     `json:"lean,omitempty"`   // minimal harness prompt, tools and ambient context (harness run --lean)
-	Effort       string   `json:"effort,omitempty"` // reasoning effort of its latest turn (harness run --effort)
+	Skills       []string `json:"skills,omitempty"`     // absolute Agent Skill dirs every turn gets
+	Lean         bool     `json:"lean,omitempty"`       // minimal harness prompt, tools and ambient context (harness run --lean)
+	Effort       string   `json:"effort,omitempty"`     // reasoning effort of its latest turn (harness run --effort)
+	MaxTokens    int64    `json:"max_tokens,omitempty"` // output token cap of the current run (harness run --max-tokens), not stored
+	NoTools      bool     `json:"-"`                    // a lean session without tools (harness run --no-tools), not stored
 	// ModelConfig is the env and provider of the --models model the session runs, kept in its dir's model.json.
 	ModelConfig *ModelConfig `json:"model_config,omitempty"`
 	// MCPServers are the capability MCP servers every turn runs (harness run --capability-mcp), kept in its dir's mcp-servers.json.
@@ -52,7 +54,9 @@ type Session struct {
 	Status           Status       `json:"status"`
 	HarnessSessionID string       `json:"harness_session_id,omitempty"`
 	CreatedAt        time.Time    `json:"created_at"`
-	Turns            []Turn       `json:"turns"`
+	// PromptedAt is when its latest run's message was built, so the next run's prompt can show only what changed since.
+	PromptedAt *time.Time `json:"prompted_at,omitempty"`
+	Turns      []Turn     `json:"turns"`
 	// Error is the latest turn's error, repeated here so callers need not inspect turns.
 	Error *Error `json:"error,omitempty"`
 }

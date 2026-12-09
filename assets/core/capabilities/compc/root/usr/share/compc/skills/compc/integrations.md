@@ -22,9 +22,9 @@ compc self remove-integration github         # drops it and the capabilities no 
    templates get REF` shows what it creates and its steps. Tell the user, in plain words: "In Computronium, Develop,
    Integrations, New integration, pick NAME". No template: "New integration, Custom", naming the keys and hosts the
    capability needs.
-3. With the developer role you may create it yourself: `compc integrations create SLUG --template REF`. A worker sets
-   no value: every key is created unset, so tell the user which keys to set (the integration's page, or `compc secrets
-   set`) and that MCP connections need a developer's Connect.
+3. With the developer role you may create it yourself: `compc integrations create SLUG --template REF`. Keys you have
+   no value for are created unset, so tell the user which keys to set (the integration's page, or `compc secrets set`)
+   and that MCP connections need a human developer's Connect.
 4. Then `compc self add-integration SLUG`.
 
 Never ask for a value in the thread.
@@ -47,19 +47,19 @@ it: its harness fails to authenticate, its MCP servers and tools lack the key. A
 
 An integration or a model provider owns every secret, created with its keys, kind and hosts. Developers, workers
 included, change them after: `compc secrets set`, `unset`, `rename`, `remove`, `kind` (env and credential switch) and
-`hosts`; a model provider's only a human, and never its kind. Every member and worker sees every secret's keys and
+`hosts`, though never a model provider's kind. Every member and worker sees every secret's keys and
 public values (`compc secrets search KEY`). Approving a worker's revision grants it every secret its `integrations`
 own, and its model provider's. Changes, new values included, reach granted workers' next lane runs at once, without a
 revision or a rebuild. Kinds:
 
-- `env`, the default: developers read its secret values, and a worker those its approved revision grants, with
-  `compc secrets get`.
-- `credential`, with hosts: a worker never reads its secret values. Each set secret key reaches a lane run as an env
+- `env`, the default: only a lane run of a worker its approved revision grants reads its secret values, with
+  `compc secrets get` or `exec`. Nobody else does, developers included.
+- `credential`, with hosts: nobody reads its secret values. Each set secret key reaches a lane run as an env
   var holding a placeholder, which the infra node swaps for the value in request headers of HTTPS calls to its hosts.
   Its public keys (`compc secrets set --public`) stay real values, which `compc secrets exec --granted` adds.
 - `ssh_key`: one unencrypted `SSH_PRIVATE_KEY` (`ssh-keygen -p -N ''` removes a passphrase). Nobody reads it back;
   Computronium derives `SSH_PUBLIC_KEY` and `SSH_FINGERPRINT`, and signs with it for a granted worker's lane runs
-  through `SSH_AUTH_SOCK` (`ssh-add -l` lists them): the private key never enters the VM. A human developer creates it
+  through `SSH_AUTH_SOCK` (`ssh-add -l` lists them): the private key never enters the VM. A developer creates it
   in a custom integration, rotates it with `compc secrets set deploy-key SSH_PRIVATE_KEY < id_ed25519_new`, and
   registers `compc secrets get deploy-key SSH_PUBLIC_KEY` with the git host. Git over SSH also needs that host (e.g.
   `github.com`) in the worker's egress hosts ([workers.md](workers.md#egress-and-credentials)).

@@ -21,10 +21,10 @@ The commands, the one-line reply and "one request, one proposal" are in
 - While a proposal of yours waits for a developer, a change needing one adds to it. A `compc self` change command you
   may approve alone becomes current at once, and the proposal is carried forward as a new revision: both lines print.
   `compc self push` never splits: what it pushes joins the waiting proposal.
-- A change to your image (capabilities, base image, size) is built after your run ends. Once it builds, Computronium
-  tells this lane the revision is live: tell the user and carry on with what waited on it. If that build fails,
-  Computronium makes your previous revision current again, makes your change a proposal again and tells this lane why,
-  with the end of the build log: tell the user, then fix the cause with `compc self edit` and `compc self push`.
+- A change to your image (capabilities, base image, size) is built after your run ends; new runs use it once built.
+  Nothing wakes this lane when it builds or fails: tell the user it takes effect from a later run. On a later run,
+  `compc workers get SLUG` shows an `image error:` line for a failed build: fix the cause with `compc self edit`, then
+  `compc self push`.
 
 ## Approval
 
@@ -47,26 +47,43 @@ compc self push                                 # proposes ~/proposal, approved 
 again. `compc self edit DIR` and `compc self push DIR` use another directory. To change it again, edit and push the
 same directory. While you have an open proposal, `compc self push` refuses a checkout of anything else, as it would
 propose a second revision: check out again and redo your edits there. A leftover `~/proposal` of an older revision
-makes `compc self edit` stop with "stale checkout": copy your edits out, `rm -rf ~/proposal`, then run it again. The
-files, cheapest change first:
+makes `compc self edit` stop with "stale checkout": copy your edits out, `rm -rf ~/proposal`, then run it again.
+
+### Inherited files
+
+`~/proposal` holds only your own SOP files. The rest you inherit from the platform's default SOP at each run, so its
+changes reach you with no revision. `compc sop list` marks the inherited ones, `compc sop cat PATH` prints the file you
+run. To change an inherited file, copy it first: `compc sop cat PATH > ~/proposal/PATH`. It then stops following the
+platform: prefer `sop.env` and `prompts/job_PERSONA.md`. To follow it again, delete your copy. Job files are plain
+text, not templates. An empty own `setup.sh` opts out of the default's.
+
+The files, cheapest change first:
 
 - `sop.env`: knobs the run reads, `KEY=value` lines, the value literal (no quotes). `MODEL` (the default model's
   `models.json` key) changes with `compc self set-model` and `default-model`. `RESUME_MAX_AGE`, `RESUME_MAX_CONTEXT`
-  and `TRANSCRIPT_MAX_BYTES` size what each run sees. Prefer a value here over any other edit. Never a secret: keys
-  ending `_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD` are refused.
-- `models.json`: `{KEY: model}`; a model is `{"model_provider": {"type", "extra"}, "id", "params", "provider_ref",
-  "harness"}`, as `compc self set-model` writes it (`provider_ref` names the compc provider; harness ignores it). With
-  two or more, a lane's env picks one through `MODEL`. A broken `models.json`, or a `MODEL` it lacks, saves with a
+  and `TRANSCRIPT_MAX_BYTES` size what each run sees. `TINY_MODEL`, a `models.json` key set with
+  `compc self tiny-model KEY`, names threads and sets each lane's summary (`compc lanes auto-title` and `auto-summarize`
+  in run.sh); empty, neither happens. Yours holds only the keys you change; the defaults' others still apply. Prefer
+  a value here over any other edit. Never a secret: keys ending `_KEY`,
+  `_TOKEN`, `_SECRET` or `_PASSWORD` are refused.
+- `models.json`, never inherited: `{KEY: model}`; a model is `{"model_provider": {"type", "extra"}, "id", "params", "provider_ref",
+  "harness", "kind"}`, as `compc self set-model` writes it (`provider_ref` names the compc provider; harness ignores it;
+  `kind` is `decision` for a [decision model](models.md#decision-models)). With two or more llms, a lane's env picks one
+  through `MODEL`. A broken `models.json`, or a `MODEL` it lacks, saves with a
   warning but fails the run.
-- `prompts/`: `system_PERSONA.md` is your system prompt, `message_PERSONA.md` each run's message, `resume_PERSONA.md`
-  the message when resuming your last session, for the lane's persona ([Personas and lane env](#personas-and-lane-env)).
+- `prompts/`: `job_PERSONA.md` is your own section of the system prompt: your job, in the default
+  `system_PERSONA.md`. `message_PERSONA.md` is each run's message, `resume_PERSONA.md` the message when resuming your
+  last session, for the lane's persona ([Personas and lane env](#personas-and-lane-env)). A persona lacking one uses
+  the `_default` one.
   `{{sh: CMD}}` in them becomes CMD's output, with `sop.env` in its env.
-- `skills/NAME/`: a skill you learned, an Agent Skill whose `SKILL.md` is named `NAME`
+- `rejection_check.yaml`, optional: a yes/no question asked of a decision model before each run, for every persona;
+  yes rejects the run without calling your model. The fields and how it behaves: [rejection_check.md](rejection_check.md).
+- `skills/NAME/`, never inherited: a skill you learned, an Agent Skill whose `SKILL.md` is named `NAME`
   ([Skills you learn](#skills-you-learn)).
 - `setup.sh`: sets each run's VM up before harness: repos, dependencies ([vm.md](vm.md#setupsh)). A failure only
   shows in `<vm>`; the run goes on.
 - `run.sh` (or another single `run.*`): the lane run itself ([sop.md](sop.md#the-run-script)). It reads the prompts
-  with `compc sop cat` and runs harness. Edit it only when `sop.env` and the prompts cannot do it: a broken one breaks
+  from `compc sop files` and runs harness. Edit it only when `sop.env` and the prompts cannot do it: a broken one breaks
   every later run.
 - `worker.yaml`: `compc self add-capability`, `remove-capability`, `add-integration`, `remove-integration` and
   `set-size` change most of it.
@@ -111,13 +128,14 @@ and their allowed values (`"*"` is any value). Users pick them per thread with t
 add a persona:
 
 1. `compc self edit`.
-2. Add `prompts/system_reviewer.md`, `prompts/message_reviewer.md` and `prompts/resume_reviewer.md`: all three, or its
-   runs fail. Copy the `_default` ones and change them.
+2. Add `prompts/job_reviewer.md`, its job. Add `system_reviewer.md`, `message_reviewer.md` or `resume_reviewer.md`
+   only to change one: a missing one falls back to the `_default` one. If `compc sop list` shows `run.sh` as your
+   own, add all three: an old run.sh has no fallback.
 3. Add it to `worker.yaml`: `lane_env: {PERSONA: [default, reviewer]}`.
 4. `compc self diff`, then `compc self push`.
 
-`MODEL` needs no `lane_env` entry: with two or more models, a lane's env may set it to any `models.json` key. A run whose
-lane names a key since removed runs the default and warns in its log.
+`MODEL` needs no `lane_env` entry: with two or more llm models, a lane's env may set it to any llm `models.json` key. A run
+whose lane names a key since removed runs the default and warns in its log.
 
 `compc self` lists what `lane_env` allows. Read and set a lane's env, each value one `lane_env` allows:
 

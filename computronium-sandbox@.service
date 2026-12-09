@@ -1,0 +1,36 @@
+# Computronium's infra node, sandbox_service, on the host for compose.yaml's stack, as the user who ran install.sh.
+# It runs workers in smolvm microVMs on /dev/kvm, as that user: no root, no container privileges. With USER that user:
+#   sudo cp ~/computronium/app/computronium-sandbox@.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now computronium-sandbox@USER
+# Paths assume the home is /home/USER. Change the listen address or capacity with
+# sudo systemctl edit computronium-sandbox@USER, then restart it.
+
+[Unit]
+Description=Computronium infra node (sandbox_service) of %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=%i
+# smolvm opens /dev/kvm, whose group is kvm; this gives it without usermod.
+SupplementaryGroups=kvm
+EnvironmentFile=/home/%i/computronium/secrets/sandbox_admin.env
+# smolvm keeps its machine registry and pack extractions under HOME; the launcher uses the same dirs.
+Environment=HOME=/home/%i/computronium/sandbox/home
+Environment=SANDBOX_DATA_DIR=/home/%i/computronium/sandbox/data
+Environment=SANDBOX_LISTEN_ADDR=127.0.0.1:7302
+Environment=SANDBOX_SMOLVM_BIN=/home/%i/computronium/app/smolvm/smolvm
+Environment=SANDBOX_AGENT_BIN=/home/%i/computronium/app/guest/sandbox_agent
+# VMs reach the host's loopback at the gateway 100.96.0.1, where compose.yaml's server and storage node listen.
+Environment=SANDBOX_SMOLVM_NET_BACKEND=virtio-net
+# What all running workers may use together; size it to the host.
+Environment=SANDBOX_CAPACITY_CPU=4
+Environment=SANDBOX_CAPACITY_MEMORY_MIB=8192
+Environment=SANDBOX_CAPACITY_DISK_GIB=20
+ExecStartPre=/usr/bin/mkdir -p /home/%i/computronium/sandbox/home
+ExecStart=/home/%i/computronium/app/bin/sandbox_service
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

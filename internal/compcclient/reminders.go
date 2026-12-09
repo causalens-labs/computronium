@@ -6,9 +6,13 @@ import (
 	"net/url"
 )
 
-// ListReminders lists a page of worker's reminders by slug.
-func (c *Client) ListReminders(ctx context.Context, tenant, worker string, limit, offset int) (OffsetPageReminder, error) {
-	return call[OffsetPageReminder](ctx, c, http.MethodGet, reminderPath(tenant, worker)+offsetQuery(limit, offset, url.Values{}), nil)
+// ListReminders lists a page of worker's reminders, active ones soonest first then done ones; state active or done keeps only those.
+func (c *Client) ListReminders(ctx context.Context, tenant, worker, state string, limit, offset int) (OffsetPageReminder, error) {
+	q := url.Values{}
+	if state != "" {
+		q.Set("state", state)
+	}
+	return call[OffsetPageReminder](ctx, c, http.MethodGet, reminderPath(tenant, worker)+offsetQuery(limit, offset, q), nil)
 }
 
 // GetReminder returns a reminder of worker.
