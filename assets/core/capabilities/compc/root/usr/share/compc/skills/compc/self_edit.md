@@ -24,7 +24,7 @@ The commands, the one-line reply and "one request, one proposal" are in
 - A change to your image (capabilities, base image, size) is built after your run ends; new runs use it once built.
   Nothing wakes this lane when it builds or fails: tell the user it takes effect from a later run. On a later run,
   `compc workers get SLUG` shows an `image error:` line for a failed build: fix the cause with `compc self edit`, then
-  `compc self push`.
+  `compc self push -m TEXT`.
 
 ## Approval
 
@@ -40,10 +40,11 @@ proposed until a developer approves it. Not self_modifying, every change of your
 ```
 compc self edit                                 # your files into ~/proposal; prints their paths; then edit them
 compc self diff                                 # what your edits change, and problems
-compc self push                                 # proposes ~/proposal, approved when you may
+compc self push -m "WHAT AND WHY"              # proposes ~/proposal, approved when you may
 ```
 
-`compc self push` checks the files first: on a problem it prints it as file:line and pushes nothing, so fix it and push
+`compc self push -m TEXT` needs its description: what the revision changes and why, as `git commit -m`; developers
+read it in the revision list before approving. It checks the files first: on a problem it prints it as file:line and pushes nothing, so fix it and push
 again. `compc self edit DIR` and `compc self push DIR` use another directory. To change it again, edit and push the
 same directory. While you have an open proposal, `compc self push` refuses a checkout of anything else, as it would
 propose a second revision: check out again and redo your edits there. A leftover `~/proposal` of an older revision
@@ -108,7 +109,7 @@ like capability skills, and a resumed one's message lists those added, changed o
 
 ```
 compc self edit                                  # then write ~/proposal/skills/NAME/SKILL.md
-compc self push                                  # a revision like any other change: approved when you may
+compc self push -m "Skill: the weekly ops report"   # a revision like any other change: approved when you may
 ```
 
 - Draft it from what worked in this lane's transcript, not from memory: the steps that worked, not the dead ends.
@@ -132,7 +133,7 @@ add a persona:
    only to change one: a missing one falls back to the `_default` one. If `compc sop list` shows `run.sh` as your
    own, add all three: an old run.sh has no fallback.
 3. Add it to `worker.yaml`: `lane_env: {PERSONA: [default, reviewer]}`.
-4. `compc self diff`, then `compc self push`.
+4. `compc self diff`, then `compc self push -m "Add the reviewer persona"`.
 
 `MODEL` needs no `lane_env` entry: with two or more llm models, a lane's env may set it to any llm `models.json` key. A run
 whose lane names a key since removed runs the default and warns in its log.

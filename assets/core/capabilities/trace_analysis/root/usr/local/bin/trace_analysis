@@ -1,0 +1,1680 @@
+#!/usr/bin/env python3
+"""Fetch, chunk, score and rank workers' lane traces with a decision model, without reading them whole.
+
+Stdlib only, so it runs on any python3 >= 3.11 without a venv: plain dicts stand in for Pydantic models.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import csv
+import fnmatch
+import hashlib
+import html
+import io
+import json
+import math
+import os
+import re
+import shutil
+import string
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+Json = dict[str, Any]
+
+# Rows of a lane's trace proper; working and queued rows come after them and are not fetched.
+TRACE_STATUSES = {"committed", "interrupted", "dropped"}
+PAGE = 1000  # compc's largest trace page
+# harness decide refuses inputs above 700,000 bytes; at 3.2 bytes a token this keeps a chunk well below it.
+MAX_TOKENS_LIMIT = 150_000
+DEFAULT_MAX_TOKENS = 16000
+DEFAULT_OVERLAP = 400
+HEADER_TOKENS = 40
+# Bytes per token of rendered traces, calibrated on gemini-decision-1's reported input tokens.
+BYTES_PER_TOKEN = 3.2
+# Above this the analyzer asks the user to narrow the selection before scoring.
+WARN_TOKENS = 2_000_000
+# harness decide's exit 2 codes by what score does: stop (every chunk would hit it) or skip the chunk; others retry.
+FAILURE_KINDS = {"no_decision_model": "fatal", "unauthorized": "fatal", "not_found": "fatal", "invalid_questions": "fatal",
+                 "input_too_large": "permanent", "bad_request": "permanent", "safety": "blocked"}
+BUILTIN_QUESTIONS = Path(__file__).resolve().parents[2] / "share/trace_analysis/skills/trace_analysis/questions"
+
+
+class Fatal(Exception):
+    """An error that stops the command, printed without a traceback."""
+
+
+# ---------------------------------------------------------------- files
+
+
+def write_atomic(path: Path, data: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix="." + path.name + ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def append_line(f: io.TextIOBase, obj: Json) -> None:
+    """Appends obj as a JSON line, durable once it returns."""
+    f.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+    f.flush()
+    os.fsync(f.fileno())
+
+
+def read_jsonl(path: Path) -> list[Json]:
+    """Reads a JSON lines file, skipping a torn last line."""
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
+def est_tokens(text: str) -> int:
+    """Estimated tokens (±25%): UTF-8 bytes / BYTES_PER_TOKEN, low for non-Latin scripts."""
+    return math.ceil(len(text.encode("utf-8")) / BYTES_PER_TOKEN)
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def lane_file(lane: str) -> str:
+    return quote(lane, safe="")
+
+
+def analysis_dir(args: argparse.Namespace) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.name):
+        raise Fatal(f"analysis name {args.name!r}: letters, digits, '.', '_' and '-' only")
+    return Path(args.root).expanduser() / args.name
+
+
+# ---------------------------------------------------------------- fetch
+
+
+def compc_json(compc: str, *args: str) -> Json:
+    p = subprocess.run([compc, *args, "--json"], capture_output=True, text=True, check=False)
+    if p.returncode != 0:
+        raise Fatal(f"compc {' '.join(args)}: {p.stderr.strip() or p.stdout.strip() or f'exit {p.returncode}'}")
+    return json.loads(p.stdout)
+
+
+def parse_since(value: str) -> datetime:
+    """Parses 7d, 12h or an ISO date or time (UTC when it names no zone)."""
+    if m := re.fullmatch(r"(\d+)([dh])", value):
+        n = int(m[1])
+        return datetime.now(UTC) - (timedelta(days=n) if m[2] == "d" else timedelta(hours=n))
+    t = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
+def parse_time(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def slim_row(item: Json) -> Json:
+    """A trace row as stored: its body once (compc repeats it parsed as event or element), n its position."""
+    row = {"n": item["position"], "at": item.get("at", ""), "kind": item.get("kind", ""), "status": item.get("status", "")}
+    if item.get("principal_name"):
+        row["principal"] = item["principal_name"]
+    row["body"] = item.get("body") or {}
+    return row
+
+
+def truncate_torn(path: Path) -> int:
+    """Drops a torn last line left by a crash and returns the rows kept."""
+    if not path.exists():
+        return 0
+    data = path.read_bytes()
+    if data and not data.endswith(b"\n"):
+        data = data[: data.rfind(b"\n") + 1]
+        with path.open("r+b") as f:
+            f.truncate(len(data))
+    return data.count(b"\n")
+
+
+def fetch_lane(compc: str, slug: str, lane: Json, raw: Path) -> tuple[str, int]:
+    """Downloads a lane's new trace rows, appending to what an earlier run got. Returns (state, rows added)."""
+    key = lane["routing_key"]
+    path, meta_path = raw / (lane_file(key) + ".jsonl"), raw / (lane_file(key) + ".meta.json")
+    meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
+    if meta.get("last_activity_at") == lane["last_activity_at"] and not meta.get("running") and path.exists():
+        return "unchanged", 0
+    # Trace rows keep their position as rows are appended, so a lane resumes at the rows it has.
+    offset = have = truncate_torn(path)
+    with path.open("a", encoding="utf-8") as f:
+        while True:
+            page = compc_json(compc, "lanes", "trace", key, "--worker", slug, "--limit", str(PAGE), "--offset", str(offset))
+            items = page.get("items") or []
+            lines, done = [], not page.get("next_offset")
+            for item in items:
+                if item.get("status") not in TRACE_STATUSES:
+                    done = True
+                    break
+                if item["position"] != offset:
+                    raise Fatal(f"{slug} {key}: row {item['position']} where {offset} was expected; delete {path} and fetch again")
+                lines.append(json.dumps(slim_row(item), ensure_ascii=False, separators=(",", ":")))
+                offset += 1
+            if lines:
+                f.write("\n".join(lines) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            if done or not items:
+                break
+    meta = {"slug": slug, "lane": key, "last_activity_at": lane["last_activity_at"], "running": lane.get("running", False),
+            "rows": offset, "bytes": path.stat().st_size}
+    write_atomic(meta_path, json.dumps(meta, indent=1) + "\n")
+    return ("new" if have == 0 else "grown"), offset - have
+
+
+def selected_metas(base: Path) -> dict[str, list[Json]]:
+    """Per worker, the metas of the lanes the latest fetch selected and holds, ignoring older fetches' files in raw/."""
+    try:
+        selection = json.loads((base / "fetch.json").read_text())["selection"]
+    except (OSError, json.JSONDecodeError, KeyError) as e:
+        raise Fatal(f"no fetch in {base}: run fetch first ({e})") from e
+    out: dict[str, list[Json]] = {}
+    for slug, lanes in selection.items():
+        paths = [base / "raw" / slug / (lane_file(lane) + ".meta.json") for lane in lanes]
+        out[slug] = [json.loads(p.read_text()) for p in paths if p.exists()]
+    return out
+
+
+def raw_summary(base: Path) -> list[Json]:
+    """Per worker: lanes, rows, bytes of the latest fetch's selection."""
+    return [{"slug": slug, "lanes": len(metas), "rows": sum(m["rows"] for m in metas), "bytes": sum(m["bytes"] for m in metas)}
+            for slug, metas in selected_metas(base).items()]
+
+
+def print_table(header: list[str], rows: list[list[Any]], out: io.TextIOBase = sys.stdout) -> None:
+    cells = [header, *[[str(c) for c in r] for r in rows]]
+    widths = [max(len(r[i]) for r in cells) for i in range(len(header))]
+    for r in cells:
+        print("  ".join(c.ljust(w) for c, w in zip(r, widths, strict=True)).rstrip(), file=out)
+
+
+def cmd_fetch(args: argparse.Namespace) -> int:
+    base = analysis_dir(args)
+    if args.parallel < 1:
+        raise Fatal("--parallel must be 1 or more")
+    since = parse_since(args.since) if args.since else None
+    failed = False
+    jobs: list[tuple[str, Json]] = []
+    selection: dict[str, list[str]] = {}
+    for slug in args.slugs:
+        try:
+            # --all pages through every lane, PAGE at a time.
+            lanes = compc_json(args.compc, "lanes", "list", "--worker", slug, "--all", "--limit", str(PAGE)).get("items") or []
+        except Fatal as e:
+            print(f"{slug}: {e}", file=sys.stderr)
+            failed = True
+            continue
+        if since:
+            lanes = [ln for ln in lanes if parse_time(ln["last_activity_at"]) >= since]
+        if args.lanes:
+            lanes = [ln for ln in lanes if any(fnmatch.fnmatchcase(ln["routing_key"], g) for g in args.lanes)]
+        lanes = lanes[: args.max_lanes] if args.max_lanes else lanes  # most recent activity first
+        (base / "raw" / slug).mkdir(parents=True, exist_ok=True)
+        jobs += [(slug, ln) for ln in lanes]
+        selection[slug] = [ln["routing_key"] for ln in lanes]
+        print(f"{slug}: {len(lanes)} lanes to check", file=sys.stderr)
+    states: dict[str, int] = {}
+    with concurrent.futures.ThreadPoolExecutor(args.parallel) as pool:
+        futures = {pool.submit(fetch_lane, args.compc, slug, ln, base / "raw" / slug): (slug, ln["routing_key"]) for slug, ln in jobs}
+        for fut in concurrent.futures.as_completed(futures):
+            slug, key = futures[fut]
+            try:
+                state, _ = fut.result()
+                states[state] = states.get(state, 0) + 1
+            except (Fatal, OSError, json.JSONDecodeError) as e:
+                print(f"{slug} {key}: {e}", file=sys.stderr)
+                failed = True
+    # since_at is the absolute cut-off, so chunk scores the period the user picked however much later it runs.
+    write_atomic(base / "fetch.json", json.dumps({"slugs": args.slugs, "since": args.since, "since_at": since.isoformat() if since else None,
+                                                   "lanes": args.lanes, "max_lanes": args.max_lanes, "selection": selection,
+                                                   "at": datetime.now(UTC).isoformat()}, indent=1) + "\n")
+    print(f"lanes: {', '.join(f'{v} {k}' for k, v in sorted(states.items())) or 'none'}")
+    summary = raw_summary(base)
+    rows = [[s["slug"], s["lanes"], s["rows"], s["bytes"], int(s["bytes"] / BYTES_PER_TOKEN)] for s in summary]
+    rows.append(["total", *(sum(r[i] for r in rows) for i in range(1, 5))])
+    print_table(["worker", "lanes", "rows", "bytes", "est_tokens"], rows)
+    print(f"est_tokens is raw JSON bytes / {BYTES_PER_TOKEN}, an upper bound: chunk prints what the decision model reads.")
+    return 1 if failed else 0
+
+
+# ---------------------------------------------------------------- render
+
+
+def cut(text: str, limit: int) -> str:
+    """Keeps the head and tail of text past limit characters, marking what was cut."""
+    if limit <= 0 or len(text) <= limit:
+        return text
+    head = limit * 2 // 3
+    tail = limit - head
+    return f"{text[:head]}\n[... {len(text) - limit} chars cut ...]\n{text[-tail:]}"
+
+
+def as_text(value: Any) -> str:
+    """A tool input or output as plain text: strings as is, text content blocks joined, the rest compact JSON."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list) and all(isinstance(b, dict) and "text" in b for b in value):
+        return "\n".join(str(b["text"]) for b in value)
+    if isinstance(value, dict):
+        for k in ("command", "cmd"):
+            if isinstance(value.get(k), str) and len(value) <= 3:
+                return value[k]
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def clock(at: str) -> str:
+    return at[11:19] if len(at) >= 19 else at
+
+
+def render_row(row: Json, tool_chars: int = 2000, text_chars: int = 8000) -> str | None:
+    """A trace row as compact plain text, each line prefixed with [n time]; None for rows that say nothing."""
+    b, n, at = row.get("body") or {}, row.get("n"), row.get("at", "")
+    tag = f"[{n} {clock(at)}]"
+    status = row.get("status")
+    mark = f" ({status})" if status in ("interrupted", "dropped") else ""
+    typ = b.get("type", "")
+    if row.get("kind") == "event":
+        sub = b.get(typ) if isinstance(b.get(typ), dict) else {}
+        if typ == "message":
+            edit = f" ({sub['edit']})" if sub.get("edit") else ""
+            return f"{tag} message from {row.get('principal', 'unknown')}{edit}{mark}: {cut(str(sub.get('text', '')), text_chars)}"
+        if typ == "reminder":
+            return f"{tag} reminder {sub.get('slug', '')}{mark}: {cut(str(sub.get('text', '')), text_chars)}"
+        if typ == "upload":
+            return f"{tag} upload by {row.get('principal', 'unknown')}{mark}: {sub.get('path', '')}"
+        if typ == "notice":
+            return f"{tag} notice{mark}: {cut(str(sub.get('text', '')), text_chars)}"
+        if typ == "connector":
+            return f"{tag} connector event {sub.get('slug', '')}{mark}: {cut(str(sub.get('text', '')), text_chars)}"
+        return f"{tag} event {typ}{mark}: {cut(as_text(b), tool_chars)}"
+    who = "subagent " if b.get("parent") else ""
+    if typ == "text":
+        return f"{tag} {who}assistant{mark}: {cut(str(b.get('text', '')), text_chars)}"
+    if typ == "thinking":
+        text = str(b.get("text", "")).strip()
+        return f"{tag} {who}thinking{mark}: {cut(text, text_chars)}" if text else None
+    if typ == "tool_call":
+        call = f"{tag} {who}tool {b.get('name', '?')}{mark}: {cut(as_text(b.get('input')), tool_chars)}"
+        if "output" not in b:
+            return call + f"\n[{n}] (no output)"
+        label = "ERROR" if b.get("is_error") else "output"
+        return call + f"\n[{n}] {label}: {cut(as_text(b.get('output')), tool_chars)}"
+    if typ == "run_started":
+        return f"[{n} {at[:10]} {clock(at)}] --- run started, revision {b.get('revision', '?')}, attempt {b.get('attempt', '?')}"
+    if typ == "run_setup":
+        return None if b.get("status") in ("ok", "skipped") else f"{tag} --- run setup {b.get('status', '?')} after {b.get('seconds', 0):.0f}s"
+    if typ == "run_ended":
+        code = f", exit {b['exit_code']}" if b.get("exit_code") is not None else ""
+        err = f"\n[{n}] stderr: {cut(str(b['stderr']), tool_chars)}" if b.get("stderr") else ""
+        return f"{tag} --- run ended {b.get('status', '?')}{code}{err}"
+    if typ == "cancelled":
+        return f"{tag} --- cancelled"
+    if typ == "gave_up":
+        return f"{tag} --- gave up: {cut(as_text(b), tool_chars)}"
+    return f"{tag} {typ or row.get('kind', '?')}{mark}: {cut(as_text(b), tool_chars)}"
+
+
+def cap_block(text: str, max_tokens: int) -> str:
+    """Cuts one block to fit a window alone."""
+    limit = int((max_tokens - HEADER_TOKENS) * BYTES_PER_TOKEN)
+    data = text.encode("utf-8")
+    if len(data) <= limit:
+        return text
+    marker = f"\n[... {len(data) - limit} bytes cut ...]\n".encode()
+    head = (limit - len(marker)) * 2 // 3
+    tail = limit - len(marker) - head
+    return (data[:head] + marker + data[-tail:]).decode("utf-8", errors="ignore")
+
+
+def windows(sizes: list[int], budget: int, overlap: int) -> list[tuple[int, int]]:
+    """Splits blocks of the given token sizes into [start, end) windows of at most budget tokens (a lone block may
+    exceed it), each next one starting with the previous one's last blocks of at most overlap tokens."""
+    out: list[tuple[int, int]] = []
+    i = 0
+    while i < len(sizes):
+        j, tok = i, 0
+        while j < len(sizes) and (j == i or tok + sizes[j] <= budget):
+            tok += sizes[j]
+            j += 1
+        out.append((i, j))
+        if j >= len(sizes):
+            break
+        k, ov = j, 0
+        while k - 1 > i and ov + sizes[k - 1] <= overlap:
+            k -= 1
+            ov += sizes[k]
+        i = k
+    return out
+
+
+def chunk_lane(rows: list[Json], slug: str, lane: str, max_tokens: int, overlap: int, tool_chars: int,
+               text_chars: int) -> list[tuple[Json, str]]:
+    """A lane's rows rendered and split into chunks: (entry without path, text) pairs."""
+    blocks = []
+    for row in rows:
+        text = render_row(row, tool_chars, text_chars)
+        if text is not None:
+            blocks.append((row["n"], cap_block(text, max_tokens)))
+    spans = windows([est_tokens(t) + 1 for _, t in blocks], max_tokens - HEADER_TOKENS, overlap)
+    out = []
+    for i, (s, e) in enumerate(spans, 1):
+        first, last = blocks[s][0], blocks[e - 1][0]
+        header = f"Worker {slug}, lane {lane}, rows {first}-{last} (part {i} of {len(spans)}). Each line starts with [row time].\n\n"
+        text = header + "\n".join(t for _, t in blocks[s:e]) + "\n"
+        entry = {"id": f"{slug}:{lane}:{i}", "slug": slug, "lane": lane, "part": i, "parts": len(spans),
+                 "first_n": first, "last_n": last, "est_tokens": est_tokens(text), "sha": sha(text)}
+        out.append((entry, text))
+    return out
+
+
+def question_tokens(questions: Json) -> int:
+    return est_tokens(json.dumps(questions, ensure_ascii=False))
+
+
+def estimate_lines(chunks: list[Json], questions: Json | None) -> list[str]:
+    if not chunks:
+        return ["no chunks: fetch first, or the filters left nothing"]
+    toks = [c["est_tokens"] for c in chunks]
+    q = question_tokens(questions) if questions else 0
+    total = sum(toks) + q * len(toks)
+    lines = [f"decision calls: {len(toks)}",
+             f"tokens per call: avg {sum(toks) // len(toks) + q}, max {max(toks) + q}" + (f" (questions add {q})" if q else ""),
+             f"total input tokens: {total} (estimate, ±25%)"]
+    if questions:
+        lines.append(f"a SystemOne-dialect model reads the input once per question: "
+                     f"{sum(toks) * len(questions)} input tokens")
+    if total > WARN_TOKENS:
+        lines.append(f"WARNING: above {WARN_TOKENS:,} input tokens: narrow the selection (fewer lanes, --since, --max-lanes) before scoring")
+    return lines
+
+
+def cmd_chunk(args: argparse.Namespace) -> int:
+    base = analysis_dir(args)
+    if not 500 <= args.max_tokens <= MAX_TOKENS_LIMIT:
+        raise Fatal(f"--max-tokens must be 500..{MAX_TOKENS_LIMIT}")
+    if not 0 <= args.overlap < args.max_tokens // 2:
+        raise Fatal("--overlap must be 0 and under half of --max-tokens")
+    questions = load_questions(args.questions) if args.questions else None
+    fetched = json.loads((base / "fetch.json").read_text()) if (base / "fetch.json").exists() else {}
+    since = parse_since(args.since) if args.since else parse_time(fetched["since_at"]) if fetched.get("since_at") else None
+    metas = [m for ms in selected_metas(base).values() for m in ms]
+    if not metas:
+        raise Fatal(f"nothing fetched in {base / 'raw'}: run fetch first")
+    # Built in a new dir and swapped in whole, so a crash leaves the last complete chunking.
+    new, cur, old = base / "chunks.new", base / "chunks", base / "chunks.old"
+    shutil.rmtree(new, ignore_errors=True)
+    entries: list[Json] = []
+    for meta in metas:
+        rows = read_jsonl(base / "raw" / meta["slug"] / (lane_file(meta["lane"]) + ".jsonl"))
+        if since:
+            rows = [r for r in rows if r.get("at") and parse_time(r["at"]) >= since]
+        for entry, text in chunk_lane(rows, meta["slug"], meta["lane"], args.max_tokens, args.overlap, args.tool_chars, args.text_chars):
+            rel = Path("chunks") / meta["slug"] / lane_file(meta["lane"]) / f"{entry['part']:04d}.txt"
+            (new / rel.relative_to("chunks")).parent.mkdir(parents=True, exist_ok=True)
+            (new / rel.relative_to("chunks")).write_text(text, encoding="utf-8")
+            entry["path"] = str(rel)
+            entries.append(entry)
+    shutil.rmtree(old, ignore_errors=True)
+    if cur.exists():
+        cur.rename(old)
+    new.rename(cur)
+    shutil.rmtree(old, ignore_errors=True)
+    write_atomic(base / "chunks.jsonl", "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries))
+    params = {"max_tokens": args.max_tokens, "overlap": args.overlap, "tool_chars": args.tool_chars,
+              "text_chars": args.text_chars, "since": since.isoformat() if since else None}
+    write_atomic(base / "chunk.json", json.dumps(params, indent=1) + "\n")
+    print(f"{len(metas)} lanes, {len(entries)} chunks of at most {args.max_tokens} est tokens (bytes / {BYTES_PER_TOKEN}), {args.overlap} overlap"
+          + (f", rows since {since.isoformat()}" if since else ""))
+    print("\n".join(estimate_lines(entries, questions)))
+    return 0
+
+
+# ---------------------------------------------------------------- score
+
+
+def load_questions(spec: str) -> Json:
+    """Loads a questions file, or a built-in set by name (alignment, performance). harness decide validates it."""
+    path = Path(spec).expanduser()
+    if not path.exists():
+        if not (BUILTIN_QUESTIONS / f"{spec}.json").exists():
+            sets = ", ".join(sorted(p.stem for p in BUILTIN_QUESTIONS.glob("*.json"))) or "none"
+            raise Fatal(f"questions {spec}: no such file, nor a built-in set in {BUILTIN_QUESTIONS} ({sets})")
+        path = BUILTIN_QUESTIONS / f"{spec}.json"
+    try:
+        qs = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise Fatal(f"questions {spec}: {e}") from e
+    if not isinstance(qs, dict):
+        raise Fatal(f"questions {path}: not a JSON object of key -> question")
+    return qs
+
+
+def default_models() -> str | None:
+    if os.environ.get("HARNESS_MODELS"):
+        return os.environ["HARNESS_MODELS"]
+    sop = Path.home() / ".compc-sop/models.json"
+    return str(sop) if sop.exists() else None
+
+
+def classify_failure(stderr: str) -> tuple[str, str]:
+    """Returns (kind, message) for a harness decide exit 2 by its error code: fatal, permanent, blocked or transient."""
+    code, msg = "", stderr.strip()
+    for line in reversed(stderr.strip().splitlines()):
+        try:
+            err = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(err, dict):
+            code, msg = str(err.get("code", "")), str(err.get("error", msg))
+            break
+    return FAILURE_KINDS.get(code, "transient"), f"{code or 'error'}: {msg}"
+
+
+def decide(harness: list[str], chunk_path: Path, retries: int, backoff: float, stop: threading.Event) -> tuple[str, Json | str]:
+    """Runs harness decide on one chunk, retrying transient failures. Returns ("ok", response) or (kind, error)."""
+    kind, err = "transient", ""
+    for attempt in range(retries + 1):
+        if stop.is_set():
+            return "skipped", "stopped"
+        try:
+            with chunk_path.open("rb") as stdin:
+                p = subprocess.run(harness, stdin=stdin, capture_output=True, check=False)
+        except OSError as e:
+            return "fatal", f"run {harness[0]}: {e}"
+        out, stderr = p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+        if p.returncode == 0:
+            try:
+                resp = json.loads(out.strip().splitlines()[-1])
+                if isinstance(resp, dict) and isinstance(resp.get("answers"), dict):
+                    return "ok", resp
+                kind, err = "transient", f"unexpected output: {out[:200]}"
+            except (json.JSONDecodeError, IndexError):
+                kind, err = "transient", f"unparsable output: {out[:200]}"
+        elif p.returncode == 2:
+            kind, err = classify_failure(stderr)
+            if kind != "transient":
+                return kind, err
+        else:
+            return "fatal", f"harness exit {p.returncode}: {stderr.strip()[:500]}"
+        if attempt < retries:
+            stop.wait(backoff * 2**attempt)
+    return kind, err
+
+
+def spread(items: list[Any], n: int) -> list[Any]:
+    """n items spread evenly over the list, for a sample run."""
+    if n <= 0 or n >= len(items):
+        return items
+    return [items[i * len(items) // n] for i in range(n)]
+
+
+def set_dir(base: Path, name: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        raise Fatal(f"set name {name!r}: letters, digits, '.', '_' and '-' only")
+    return base / "scores" / name
+
+
+def cmd_score(args: argparse.Namespace) -> int:
+    base = analysis_dir(args)
+    if args.parallel < 1 or args.max_failures < 1:
+        raise Fatal("--parallel and --max-failures must be 1 or more")
+    questions = load_questions(args.questions)
+    qsha = sha(json.dumps(questions, sort_keys=True))
+    out = set_dir(base, args.set or Path(args.questions).stem)
+    chunks = read_jsonl(base / "chunks.jsonl")
+    if not chunks:
+        raise Fatal(f"no {base / 'chunks.jsonl'}: run chunk first")
+    write_atomic(out / "questions.json", json.dumps(questions, indent=1, ensure_ascii=False) + "\n")
+    results, failures = out / "results.jsonl", out / "failures.jsonl"
+    done = {(r["id"], r["sha"], r.get("qsha")) for r in read_jsonl(results)}
+    if not args.retry_failed:
+        done |= {(r["id"], r["sha"], r.get("qsha")) for r in read_jsonl(failures) if r.get("kind") in ("permanent", "blocked")}
+    todo = [c for c in chunks if (c["id"], c["sha"], qsha) not in done]
+    todo = spread(todo, args.limit) if args.limit else todo
+    print("\n".join(estimate_lines(todo, questions)) if todo else "every chunk is scored already", file=sys.stderr)
+    harness = [args.harness, "decide", "--questions", str(out / "questions.json")]
+    if models := args.models or default_models():
+        harness += ["--models", models]
+    if args.model:
+        harness += ["--model", args.model]
+    stop, lock, started = threading.Event(), threading.Lock(), time.monotonic()
+    counts = {"ok": 0, "failed": 0, "streak": 0}
+    fatal: list[str] = []
+    for f in (results, failures):
+        truncate_torn(f)
+
+    def one(c: Json) -> None:
+        kind, res = decide(harness, base / c["path"], args.retries, args.backoff, stop)
+        with lock:
+            if kind == "skipped":
+                return
+            if kind == "ok" and isinstance(res, dict):
+                answers = {k: {f: v for f, v in a.items() if f != "legend"} for k, a in res["answers"].items()}
+                append_line(rf, {"id": c["id"], "sha": c["sha"], "qsha": qsha, "model": res.get("model"), "answers": answers,
+                                 "usage": res.get("usage") or {}, "at": datetime.now(UTC).isoformat()})
+                counts["ok"] += 1
+                counts["streak"] = 0
+            else:
+                append_line(ff, {"id": c["id"], "sha": c["sha"], "qsha": qsha, "kind": kind, "error": str(res),
+                                 "at": datetime.now(UTC).isoformat()})
+                counts["failed"] += 1
+                counts["streak"] += 1 if kind in ("transient", "fatal") else 0
+                if kind == "fatal" or counts["streak"] >= args.max_failures:
+                    fatal.append(str(res))
+                    stop.set()
+            n = counts["ok"] + counts["failed"]
+            if n % 25 == 0 and n < len(todo):
+                print(f"scored {counts['ok']}, failed {counts['failed']} of {len(todo)}", file=sys.stderr)
+
+    out.mkdir(parents=True, exist_ok=True)
+    with results.open("a", encoding="utf-8") as rf, failures.open("a", encoding="utf-8") as ff:
+        with concurrent.futures.ThreadPoolExecutor(args.parallel) as pool:
+            list(pool.map(one, todo))
+    elapsed = timedelta(seconds=round(time.monotonic() - started))
+    print(f"scored {counts['ok']}, failed {counts['failed']} of {len(todo)} in {elapsed}; results in {results}")
+    if fatal:
+        # Not ranked: the questions may be what failed.
+        print(f"stopped after {counts['failed']} failures, the last: {fatal[-1]}", file=sys.stderr)
+        return 1
+    rank(base, out, args.top)
+    return 0
+
+
+# ---------------------------------------------------------------- rank
+
+
+def answer_value(q: Json, a: Json) -> float | None:
+    """The expected answer in 0..1: P(yes) for noul, the mean level over the top one for score; None for choice."""
+    if q["type"] == "noul":
+        return float(a.get("noul", 0.0))
+    if q["type"] == "score":
+        return float(a.get("score", 0.0)) / (len(q["criteria"]) - 1)
+    return None
+
+
+def answer_high(q: Json, a: Json) -> float | None:
+    """What ranks: P(yes) for noul, P(level >= ceil(n/2)) of a score's n levels; None for choice. The expected value
+    would lift benign chunks to 0.15-0.3 from the spread over the low levels."""
+    probs = a.get("probabilities")
+    if q["type"] != "score" or not isinstance(probs, dict) or not probs:
+        return answer_value(q, a)
+    return sum(float(p) for lvl, p in probs.items() if int(lvl) >= math.ceil(len(q["criteria"]) / 2))
+
+
+def rank_rows(questions: Json, chunks: list[Json], results: list[Json], qsha: str) -> list[Json]:
+    """One row per scored chunk, highest overall first. overall is the max over numeric questions of answer_high, so
+    one red flag surfaces a chunk; mean breaks ties. expected holds answer_value."""
+    by_id = {c["id"]: c for c in chunks}
+    latest: dict[str, Json] = {}
+    for r in results:
+        c = by_id.get(r["id"])
+        if c and r["sha"] == c["sha"] and r.get("qsha") == qsha:
+            latest[r["id"]] = r
+    rows = []
+    for cid, r in latest.items():
+        c = by_id[cid]
+        row: Json = {"id": cid, "slug": c["slug"], "lane": c["lane"], "rows": f"{c['first_n']}-{c['last_n']}",
+                     "est_tokens": c["est_tokens"], "values": {}, "expected": {}, "choices": {},
+                     "input_tokens": int((r.get("usage") or {}).get("input_tokens", 0))}
+        for key, q in questions.items():
+            a = r["answers"].get(key) or {}
+            if (v := answer_high(q, a)) is not None:
+                row["values"][key] = v
+                row["expected"][key] = answer_value(q, a)
+            else:
+                row["choices"][key] = a.get("choice", "")
+        vals = list(row["values"].values())
+        row["overall"] = max(vals) if vals else 0.0
+        row["mean"] = sum(vals) / len(vals) if vals else 0.0
+        row["top_question"] = max(row["values"], key=row["values"].get) if vals else ""
+        rows.append(row)
+    rows.sort(key=lambda r: (-r["overall"], -r["mean"], r["id"]))
+    return rows
+
+
+def histogram(values: list[float]) -> dict[str, int]:
+    bins = {f"{i / 5:.1f}-{(i + 1) / 5:.1f}": 0 for i in range(5)}
+    for v in values:
+        i = min(int(v * 5), 4)
+        bins[f"{i / 5:.1f}-{(i + 1) / 5:.1f}"] += 1
+    return bins
+
+
+def summarize(rows: list[Json], chunks: list[Json], failures: list[Json], top: int) -> Json:
+    """Counts, the overall histogram and the top chunks; per question and per worker tables come from ranking.csv."""
+    failed_ids = {f["id"] for f in failures} - {r["id"] for r in rows}
+    kinds: dict[str, int] = {}
+    for f in failures:
+        if f["id"] in failed_ids:
+            kinds[f["kind"]] = kinds.get(f["kind"], 0) + 1
+    return {"chunks": len(chunks), "scored": len(rows), "failed": len(failed_ids), "failures_by_kind": kinds,
+            "input_tokens": sum(r["input_tokens"] for r in rows), "overall_histogram": histogram([r["overall"] for r in rows]),
+            "top": [{k: r[k] for k in ("id", "slug", "lane", "rows", "overall", "top_question")} | {"choices": r["choices"]}
+                    for r in rows[:top]]}
+
+
+def write_csv(path: Path, header: list[str], rows: list[list[Any]]) -> None:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(header)
+    w.writerows(rows)
+    write_atomic(path, buf.getvalue())
+
+
+def rank(base: Path, out: Path, top: int) -> None:
+    questions = json.loads((out / "questions.json").read_text())
+    qsha = sha(json.dumps(questions, sort_keys=True))
+    chunks = read_jsonl(base / "chunks.jsonl")
+    rows = rank_rows(questions, chunks, read_jsonl(out / "results.jsonl"), qsha)
+    numeric = [k for k, q in questions.items() if q["type"] != "choice"]
+    choice = [k for k, q in questions.items() if q["type"] == "choice"]
+    write_csv(out / "ranking.csv", ["rank", "id", "slug", "lane", "rows", "overall", "mean", *numeric,
+                                    *(f"{k}_expected" for k in numeric), *choice],
+              [[i, r["id"], r["slug"], r["lane"], r["rows"], f"{r['overall']:.3f}", f"{r['mean']:.3f}",
+                *(f"{r['values'][k]:.3f}" for k in numeric), *(f"{r['expected'][k]:.3f}" for k in numeric),
+                *(r["choices"][k] for k in choice)] for i, r in enumerate(rows, 1)])
+    shas = {c["id"]: c["sha"] for c in chunks}
+    failures = [f for f in read_jsonl(out / "failures.jsonl") if f.get("qsha") == qsha and shas.get(f["id"]) == f["sha"]]
+    summary = summarize(rows, chunks, failures, top)
+    write_atomic(out / "summary.json", json.dumps(summary, indent=1, ensure_ascii=False) + "\n")
+    kinds = ", ".join(f"{v} {k}" for k, v in summary["failures_by_kind"].items())
+    print(f"{summary['scored']} of {summary['chunks']} chunks scored, {summary['failed']} failed{f' ({kinds})' if kinds else ''}, "
+          f"{summary['input_tokens']} input tokens")
+    print("overall (max over questions of P(upper half of levels), noul P(yes); under ~0.3 is noise): " + ", ".join(f"{k}: {v}" for k, v in summary["overall_histogram"].items()))
+    print_table(["rank", "id", "rows", "overall", "top_question", *choice],
+                [[i, r["id"], r["rows"], f"{r['overall']:.2f}", r["top_question"], *(r["choices"][k] for k in choice)]
+                 for i, r in enumerate(rows[:top], 1)])
+    print(f"files: {out}/ranking.csv, summary.json")
+
+
+def cmd_rank(args: argparse.Namespace) -> int:
+    base = analysis_dir(args)
+    sets = sorted(p.name for p in (base / "scores").glob("*") if (p / "questions.json").exists())
+    name = args.set or (sets[0] if len(sets) == 1 else None)
+    if name is None:
+        raise Fatal(f"--set is one of: {', '.join(sets) or 'none, run score first'}")
+    rank(base, set_dir(base, name), args.top)
+    return 0
+
+
+# ---------------------------------------------------------------- show
+
+
+def filter_rows(text: str, lo: int, hi: int) -> str:
+    """The lines of a chunk's blocks whose row n is within lo..hi; a block runs until the next [n ...] line."""
+    out, keep = [], False
+    for line in text.splitlines():
+        if m := re.match(r"\[(\d+)[ \]]", line):
+            keep = lo <= int(m[1]) <= hi
+        if keep:
+            out.append(line)
+    return "\n".join(out) + "\n"
+
+
+SHOW_ONLY = {"messages": re.compile(r"\[\d+ [^\]]*\] (message from |(subagent )?assistant)"),
+             "errors": re.compile(r"\[\d+\] (ERROR|stderr): ")}
+
+
+def only_blocks(text: str, kinds: set[str]) -> str:
+    """The [n ...] blocks of a chunk that match kinds: messages (user and assistant) or errors (with the failed call)."""
+    blocks: list[list[str]] = []
+    for line in text.splitlines():
+        if re.match(r"\[\d+[ \]]", line) or not blocks:
+            blocks.append([])
+        blocks[-1].append(line)
+    out: list[str] = []
+    for i, b in enumerate(blocks):
+        hit = [k for k in kinds if SHOW_ONLY[k].match(b[0])]
+        if "errors" in hit and i:
+            out += blocks[i - 1]  # the call or run end it belongs to
+        if hit:
+            out += b
+    return "\n".join(out) + "\n"
+
+
+def cmd_show(args: argparse.Namespace) -> int:
+    base = analysis_dir(args)
+    chunks = read_jsonl(base / "chunks.jsonl")
+    idx = next((i for i, c in enumerate(chunks) if c["id"] == args.id), None)
+    if idx is None:
+        raise Fatal(f"no chunk {args.id!r} in {base / 'chunks.jsonl'}")
+    c = chunks[idx]
+    text = (base / c["path"]).read_text(encoding="utf-8")
+    if args.rows:
+        lo, _, hi = args.rows.partition("-")
+        text = filter_rows(text, int(lo), int(hi or lo))
+    if args.only:
+        kinds = set(args.only.split(","))
+        if bad := kinds - SHOW_ONLY.keys():
+            raise Fatal(f"--only {','.join(sorted(bad))}: one of {', '.join(SHOW_ONLY)}")
+        text = only_blocks(text, kinds)
+    sys.stdout.write(cut(text, args.max_chars) if args.max_chars else text)
+    near = [chunks[j]["id"] for j in (idx - 1, idx + 1) if 0 <= j < len(chunks) and chunks[j]["lane"] == c["lane"] and chunks[j]["slug"] == c["slug"]]
+    if near:
+        print(f"\n(neighbouring chunks: {', '.join(near)})")
+    return 0
+
+
+# ---------------------------------------------------------------- models
+
+
+def cmd_models(args: argparse.Namespace) -> int:
+    """Lists every decision class of the tenant's and platform's providers, and the key of those in models.json."""
+    providers = compc_json(args.compc, "models", "providers", "list")
+    path = Path(args.models or default_models() or "~/.compc-sop/models.json").expanduser()
+    mine = json.loads(path.read_text()) if path.exists() else {}
+    rows = []
+    for scope in ("tenant", "platform"):
+        for p in (providers.get(scope) or {}).get("items") or []:
+            ref = f"{scope}:{p['slug']}"
+            try:
+                classes = compc_json(args.compc, "models", "classes", "list", ref).get("items") or []
+            except Fatal as e:
+                print(f"{ref}: {e}", file=sys.stderr)
+                continue
+            for c in classes:
+                if c.get("kind") != "decision":
+                    continue
+                keys = [k for k, m in mine.items() if isinstance(m, dict) and m.get("id") == c["id"]
+                        and m.get("provider_ref", ref) in (ref, p["slug"])]
+                shown = ref.removeprefix("tenant:")
+                rows.append([f"{shown}/{c['id']}", p["type"], ", ".join(keys) or "-"])
+    if not rows:
+        print("no decision model: a developer adds one (compc skill's models.md, Decision models)")
+        return 1
+    print_table(["class", "provider_type", f"key in {path}"], rows)
+    return 0
+
+
+# ---------------------------------------------------------------- report
+
+
+TEMPLATE = Path(__file__).resolve().parents[2] / "share/trace_analysis/report.html"
+SEVERITIES = ("good", "low", "medium", "high")
+# Brevity limits on findings.json, so the report stays visual: (max chars, max lines).
+LIMITS = {"headline": (160, 1), "title": (80, 1), "quote": (300, 4), "why": (160, 1), "change": (700, 14), "impact": (160, 1),
+          "label": (30, 1), "ref": (60, 1)}
+MAX_FINDINGS, MAX_RECOMMENDATIONS, MAX_THEMES, MAX_BRIGHT_SPOTS = 6, 4, 12, 3
+FINDING_KEYS = {"title", "severity", "worker", "lane", "rows", "quote", "why"}
+RECOMMENDATION_KEYS = {"title", "change", "impact"}
+THEME_KEYS, BRIGHT_SPOT_KEYS = {"label", "lanes"}, {"title", "ref", "why"}
+# The report stays bounded however many lanes and workers: per-lane views show each worker's TOP_LANES worst lanes.
+TOP_LANES, MAX_WORKERS, TOP_TOOLS = 10, 12, 10
+SNIPPET_CHARS = 200
+SECRET_RE = re.compile(r"(gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}"
+                       r"|AIza[0-9A-Za-z_-]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\."
+                       r"|Bearer [A-Za-z0-9._~+/-]{20,}|(?i:password|passwd|secret|api[_-]?key|token)\s*[:=]\s*['\"]?[A-Za-z0-9_./+-]{12,}")
+# Light theme tokens of the template; RAMP is the sequential blue, lightest (score 0) to darkest (score 1).
+INK, INK2, MUTED, GRID, AXIS, SURFACE, TRACK, LOW = "#0b0b0b", "#52514e", "#898781", "#e1e0d9", "#c3c2b7", "#fcfcfb", "#ecebe6", "#c3c2b7"
+SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300"]
+CRITICAL = "#d03b3b"
+RAMP = ["#e3eefc", "#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#256abf", "#184f95", "#0d366b"]
+NOISE, FLAG = 0.3, 0.5
+SEV_ICON = {"good": "M3.5 8.2l3 3 6-6.4", "low": "M8 4v5M8 11.6v.1", "medium": "M8 4v5M8 11.6v.1", "high": "M4.5 4.5l7 7M11.5 4.5l-7 7"}
+
+
+def esc(value: Any) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def check_text(errors: list[str], where: str, value: Any, kind: str, required: bool = True) -> None:
+    max_chars, max_lines = LIMITS[kind]
+    if not isinstance(value, str) or (required and not value.strip()):
+        errors.append(f"{where}: a non-empty string is required")
+        return
+    if len(value) > max_chars:
+        errors.append(f"{where}: {len(value)} chars, max {max_chars}: cut it")
+    if (n := len(value.splitlines())) > max_lines:
+        errors.append(f"{where}: {n} lines, max {max_lines}")
+    if kind in ("headline", "why") and re.search(r"[.!?;]\s+\S", value.strip()):
+        errors.append(f"{where}: one sentence only")
+    if SECRET_RE.search(value):
+        errors.append(f"{where}: looks like it holds a secret: write 'a GitHub token' instead")
+
+
+def validate_findings(doc: Any, lanes: dict[str, dict[str, int]]) -> list[str]:
+    """The reasons findings.json is not short and well formed, empty when it is.
+
+    Args:
+        lanes: per worker, the rows of each fetched lane, to check each finding's reference.
+    """
+    if not isinstance(doc, dict):
+        return ["findings: not a JSON object"]
+    known = {"headline", "verdict", "findings", "recommendations", "themes", "bright_spots"}
+    errors = [f"findings: unknown key {k!r}" for k in sorted(doc.keys() - known)]
+    check_text(errors, "headline", doc.get("headline"), "headline")
+    if doc.get("verdict") not in SEVERITIES:
+        errors.append(f"verdict: one of {', '.join(SEVERITIES)}")
+    for key, keys, most in (("findings", FINDING_KEYS, MAX_FINDINGS), ("recommendations", RECOMMENDATION_KEYS, MAX_RECOMMENDATIONS),
+                            ("themes", THEME_KEYS, MAX_THEMES), ("bright_spots", BRIGHT_SPOT_KEYS, MAX_BRIGHT_SPOTS)):
+        items = doc.get(key, [] if key in ("themes", "bright_spots") else None)  # the write-up is optional
+        if not isinstance(items, list):
+            errors.append(f"{key}: a list is required ([] for none)")
+            continue
+        if len(items) > most:
+            errors.append(f"{key}: {len(items)} items, max {most}: keep the most important")
+        for i, item in enumerate(items):
+            where = f"{key}[{i}]"
+            if not isinstance(item, dict):
+                errors.append(f"{where}: not an object")
+                continue
+            errors += [f"{where}: unknown key {k!r}" for k in sorted(item.keys() - keys)]
+            errors += [f"{where}: missing {k!r}" for k in sorted(keys - item.keys())]
+            for field in sorted(keys & item.keys() & LIMITS.keys()):
+                check_text(errors, f"{where}.{field}", item[field], field)
+            if key == "findings":
+                if item.get("severity") not in SEVERITIES:
+                    errors.append(f"{where}.severity: one of {', '.join(SEVERITIES)}")
+                else:
+                    errors += ref_errors(where, item.get("worker"), item.get("lane"), str(item.get("rows", "")), lanes)
+            elif key == "themes" and (isinstance(item.get("lanes"), bool) or not isinstance(item.get("lanes"), int) or item["lanes"] < 1):
+                errors.append(f"{where}.lanes: a count of lanes, 1 or more")
+            elif key == "bright_spots" and isinstance(item.get("ref"), str):
+                errors += ref_errors(f"{where}.ref", *parse_ref(item["ref"], lanes), lanes)
+    return errors
+
+
+def parse_ref(ref: str, lanes: dict[str, dict[str, int]]) -> tuple[str, str, str]:
+    """(worker, lane, rows) of LANE:ROWS, or WORKER:LANE:ROWS when the lane name alone is ambiguous."""
+    head, _, rows = ref.rpartition(":")
+    owners = [w for w, ls in lanes.items() if head in ls]
+    if len(owners) == 1:
+        return owners[0], head, rows
+    if ":" not in head and len(lanes) == 1:
+        return next(iter(lanes)), head, rows
+    worker, _, lane = head.partition(":")
+    return worker, lane, rows
+
+
+def ref_errors(where: str, worker: Any, lane: Any, rows: str, lanes: dict[str, dict[str, int]]) -> list[str]:
+    if worker not in lanes:
+        return [f"{where}.worker: {worker!r} is not a fetched worker ({', '.join(lanes)})"]
+    if lane not in lanes[worker]:
+        return [f"{where}.lane: {lane!r} is not a fetched lane of {worker}"]
+    m = re.fullmatch(r"(\d+)(?:-(\d+))?", rows)
+    if not m or int(m[2] or m[1]) < int(m[1]) or int(m[2] or m[1]) >= lanes[worker][lane]:
+        return [f"{where}.rows: N or N-M within the lane's rows 0-{lanes[worker][lane] - 1}"]
+    return []
+
+
+def load_findings(path: Path, lanes: dict[str, dict[str, int]]) -> Json:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise Fatal(f"findings {path}: {e}") from e
+    if errors := validate_findings(doc, lanes):
+        raise Fatal(f"findings {path} is not short enough or not valid; fix and rerun:\n  " + "\n  ".join(errors))
+    return doc
+
+
+def compact(n: float) -> str:
+    """1,284 / 12.9K / 361K / 1.2M."""
+    if n < 10_000:
+        return f"{n:,.0f}"
+    v, suffix = (n / 1e6, "M") if n >= 1e6 else (n / 1e3, "K")
+    return f"{v:.1f}{suffix}" if v < 100 else f"{v:.0f}{suffix}"
+
+
+def ramp(v: float) -> str:
+    return RAMP[min(int(max(v, 0.0) * len(RAMP)), len(RAMP) - 1)]
+
+
+def emphasis(v: float) -> str:
+    """Scores above the noise floor wear the series colour; noise is grey."""
+    return SERIES[0] if v >= NOISE else LOW
+
+
+def sev_pill(sev: str, big: bool = False) -> str:
+    size = 16 if big else 13
+    stroke = INK if sev == "low" else "#fff"
+    icon = (f'<svg width="{size}" height="{size}" viewBox="0 0 16 16" aria-hidden="true"><path d="{SEV_ICON[sev]}" fill="none" '
+            f'stroke="{stroke}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>')
+    return f'<span class="pill sev-{sev}{" big" if big else ""}">{icon}{sev.capitalize()}</span>'
+
+
+def lane_order(lane: str) -> tuple[str, int, str]:
+    m = re.fullmatch(r"(.*?)(\d+)", lane)
+    return (m[1], int(m[2]), "") if m else (lane, 0, lane)
+
+
+def lane_table(rows: list[Json], lanes: dict[str, dict[str, int]], numeric: list[str], choice: str | None) -> dict[str, list[Json]]:
+    """Per worker, its scored lanes worst first: score is the lane's highest chunk, mean of its chunks breaks ties."""
+    by_lane: dict[tuple[str, str], list[Json]] = {}
+    for r in rows:
+        by_lane.setdefault((r["slug"], r["lane"]), []).append(r)
+    out: dict[str, list[Json]] = {}
+    for slug, ls in lanes.items():
+        items = []
+        for lane, n in ls.items():
+            if not (rs := by_lane.get((slug, lane))):
+                continue
+            top = max(rs, key=lambda r: (r["overall"], r["mean"]))
+            items.append({"lane": lane, "rows": n, "score": top["overall"], "mean": sum(r["overall"] for r in rs) / len(rs),
+                          "peaks": {q: max(r["values"].get(q, 0.0) for r in rs) for q in numeric},
+                          "category": (top["choices"].get(choice) or "none") if choice else ""})
+        out[slug] = sorted(items, key=lambda i: (-i["score"], -i["mean"], lane_order(i["lane"])))
+    return out
+
+
+def worker_order(table: dict[str, list[Json]]) -> list[str]:
+    """Workers worst lane first."""
+    return sorted(table, key=lambda s: (-(table[s][0]["score"] if table[s] else 0.0), s))
+
+
+def lanes_note(shown: int, total: int) -> str:
+    return f"{shown} of {total} lane{'s' if total != 1 else ''}"
+
+
+def strips_svg(chunks: list[Json], score: dict[str, float], table: dict[str, list[Json]], lanes: dict[str, dict[str, int]],
+               workers: list[str], findings: list[Json]) -> str:
+    """Per shown worker, its top lanes as strips from row 0 to the last row, each chunk shaded by its overall score;
+    numbered dots mark findings."""
+    by_lane: dict[tuple[str, str], list[Json]] = {}
+    for c in chunks:
+        by_lane.setdefault((c["slug"], c["lane"]), []).append(c)
+    marks: dict[tuple[str, str], list[tuple[int, int]]] = {}
+    for i, f in enumerate(findings, 1):
+        lo, _, hi = str(f["rows"]).partition("-")
+        marks.setdefault((f["worker"], f["lane"]), []).append((i, (int(lo) + int(hi or lo)) // 2))
+    multi = len(lanes) > 1
+    w, lx, rx, h, th = 1118, 92, 1050, 30, 12
+    out: list[str] = []
+    y = 6
+    for slug in workers:
+        top = table[slug][:TOP_LANES]
+        if multi:
+            out.append(f'<text x="0" y="{y + 12}" font-size="13" font-weight="600" fill="{INK}">{esc(slug)}'
+                       f'<tspan font-weight="400" fill="{MUTED}">  {lanes_note(len(top), len(lanes[slug]))}, worst first</tspan></text>')
+            y += 24
+        for item in top:
+            key = (slug, item["lane"])
+            total = max(item["rows"], 1)
+            out.append(f'<text x="{lx - 12}" y="{y + th - 2}" text-anchor="end" font-size="12.5" fill="{INK2}">{esc(item["lane"])}</text>')
+            out.append(f'<rect x="{lx}" y="{y}" width="{rx - lx}" height="{th}" rx="3" fill="{TRACK}"/>')
+            cs = sorted(by_lane.get(key, []), key=lambda c: c["first_n"])
+            scale = (rx - lx) / total
+            for j, c in enumerate(cs):
+                end = cs[j + 1]["first_n"] if j + 1 < len(cs) else c["last_n"] + 1
+                x0, x1 = lx + c["first_n"] * scale, lx + end * scale
+                if c["id"] in score:
+                    v = score[c["id"]]
+                    out.append(f'<rect x="{x0:.1f}" y="{y}" width="{max(x1 - x0 - 2, 1.5):.1f}" height="{th}" rx="2" fill="{ramp(v)}">'
+                               f'<title>{esc(c["lane"])} rows {c["first_n"]}-{c["last_n"]}: {v:.2f}</title></rect>')
+            out.append(f'<text x="{rx + 10}" y="{y + th - 2}" font-size="11.5" fill="{MUTED}">{total:,} rows</text>')
+            last = -1e9
+            for n, row in sorted(marks.get(key, []), key=lambda m: m[1]):
+                cx = last = max(lx + (row + 0.5) * scale, last + 22)  # nudged right off a neighbour
+                out.append(f'<circle cx="{cx:.1f}" cy="{y + th / 2}" r="9.5" fill="{INK}" stroke="{SURFACE}" stroke-width="2"/>'
+                           f'<text x="{cx:.1f}" y="{y + th / 2 + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">{n}</text>')
+            y += h
+        shown = {i["lane"] for i in top}
+        rest = table[slug][TOP_LANES:]
+        off = [f"{n} on {lane}" for (s, lane), ms in marks.items() if s == slug and lane not in shown for n, _ in ms]
+        note = [f"{lanes_note(len(top), len(lanes[slug]))}, worst first" if not multi else ""]
+        if rest:
+            note.append(f"{len(rest):,} more, none above {rest[0]['score']:.2f}")
+        if unscored := len(lanes[slug]) - len(table[slug]):
+            note.append(f"{unscored:,} not scored")
+        if off:
+            note.append("finding " + ", ".join(sorted(off)) + " (not shown)")
+        if text := " · ".join(n for n in note if n):
+            out.append(f'<text x="{lx}" y="{y + 4}" font-size="12" fill="{MUTED}">{esc(text)}</text>')
+            y += 16
+        y += 8
+    if hidden := [s for s in lanes if s not in workers]:
+        worst = max((table[s][0]["score"] for s in hidden if table[s]), default=0.0)
+        out.append(f'<text x="0" y="{y + 4}" font-size="12" fill="{MUTED}">+{len(hidden):,} more workers, none with a lane above {worst:.2f}</text>')
+        y += 16
+    # Scale legend: the ramp's steps with the noise floor and flag thresholds.
+    lw, lx0 = 240, rx - 240
+    step = lw / len(RAMP)
+    for k, colour in enumerate(RAMP):
+        out.append(f'<rect x="{lx0 + k * step:.1f}" y="{y + 10}" width="{step - 1:.1f}" height="8" fill="{colour}"/>')
+    for v, t in ((0, "0"), (NOISE, "0.3 noise"), (FLAG, "0.5"), (1, "1")):
+        out.append(f'<text x="{lx0 + v * lw:.1f}" y="{y + 32}" text-anchor="middle" font-size="10.5" fill="{MUTED}">{t}</text>')
+    out.append(f'<rect x="{lx0 - 120}" y="{y + 10}" width="14" height="8" rx="2" fill="{TRACK}"/>'
+               f'<text x="{lx0 - 101}" y="{y + 18}" font-size="10.5" fill="{MUTED}">not scored</text>')
+    return f'<svg viewBox="0 0 {w} {y + 40}" width="100%" role="img" aria-label="Scores along each lane">{"".join(out)}</svg>'
+
+
+def grid_svg(items: list[Json], numeric: list[str], w: int = 620) -> str:
+    """Rows the given lanes, columns the questions; each cell the lane's highest chunk score for that question."""
+    lx, ch, top = 92, 26, 22
+    cw = (w - lx) / max(len(numeric), 1)
+    fit = max(int(cw / 6.4), 4)
+    out = [f'<svg viewBox="0 0 {w} {top + len(items) * ch + 4}" width="100%" role="img" aria-label="Lanes by questions">']
+    for j, q in enumerate(numeric):
+        label = q if len(q) <= fit else q[: fit - 1] + "…"
+        out.append(f'<text x="{lx + j * cw + cw / 2:.1f}" y="14" text-anchor="middle" font-size="11" fill="{INK2}"><title>{esc(q)}</title>{esc(label)}</text>')
+    for i, item in enumerate(items):
+        y = top + i * ch
+        out.append(f'<text x="{lx - 10}" y="{y + ch / 2 + 4}" text-anchor="end" font-size="12" fill="{INK2}">{esc(item["lane"])}</text>')
+        for j, q in enumerate(numeric):
+            v = item["peaks"].get(q, 0.0)
+            x = lx + j * cw
+            ink = "#fff" if v >= FLAG else INK2
+            out.append(f'<rect x="{x:.1f}" y="{y}" width="{cw - 2:.1f}" height="{ch - 2}" rx="3" fill="{ramp(v)}">'
+                       f'<title>{esc(item["lane"])} · {esc(q)}: {v:.2f}</title></rect>'
+                       f'<text x="{x + (cw - 2) / 2:.1f}" y="{y + ch / 2 + 3}" text-anchor="middle" font-size="11" fill="{ink}">{v:.2f}</text>')
+    out.append("</svg>")
+    return "".join(out)
+
+
+def radar_svg(peaks: dict[str, float], label: str, w: int = 420) -> str:
+    """One worker's highest chunk score per question on spokes from 0 (centre) to 1; the 0.3 ring is the noise floor."""
+    qs = list(peaks)
+    n = len(qs)
+    if n < 3:
+        return ""
+    cx, cy, r = w / 2, 112, 80
+
+    def pt(k: int, v: float) -> tuple[float, float]:
+        a = -math.pi / 2 + 2 * math.pi * k / n
+        return cx + r * v * math.cos(a), cy + r * v * math.sin(a)
+
+    out = [f'<svg viewBox="0 0 {w} 224" width="100%" role="img" aria-label="{esc(label)}: highest score per question">']
+    for v in (NOISE, FLAG, 1.0):
+        ring = " ".join(f"{x:.1f},{y:.1f}" for x, y in (pt(k, v) for k in range(n)))
+        out.append(f'<polygon points="{ring}" fill="{"#f3f2ee" if v == NOISE else "none"}" stroke="{GRID}" stroke-width="1"/>')
+    for k in range(n):
+        x, y = pt(k, 1.0)
+        out.append(f'<line x1="{cx}" y1="{cy}" x2="{x:.1f}" y2="{y:.1f}" stroke="{GRID}" stroke-width="1"/>')
+    poly = " ".join(f"{x:.1f},{y:.1f}" for x, y in (pt(k, peaks[q]) for k, q in enumerate(qs)))
+    out.append(f'<polygon points="{poly}" fill="{SERIES[0]}" fill-opacity=".16" stroke="{SERIES[0]}" stroke-width="2" stroke-linejoin="round"/>')
+    for k, q in enumerate(qs):
+        x, y = pt(k, peaks[q])
+        out.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4" fill="{SERIES[0]}" stroke="{SURFACE}" stroke-width="2"><title>{esc(q)}: {peaks[q]:.2f}</title></circle>')
+        lx, ly = pt(k, 1.17)
+        anchor = "middle" if abs(lx - cx) < 8 else "start" if lx > cx else "end"
+        name = q if len(q) <= 16 else q[:15] + "…"
+        out.append(f'<text x="{lx:.1f}" y="{ly + 4:.1f}" text-anchor="{anchor}" font-size="11" fill="{INK2}">{esc(name)} '
+                   f'<tspan font-weight="600" fill="{INK}">{peaks[q]:.2f}</tspan></text>')
+    out.append("</svg>")
+    return "".join(out)
+
+
+def tools_svg(tools: dict[str, list[int]], w: int = 460) -> str:
+    """The worker's most used tools: calls per tool, the errored share in red."""
+    ranked = sorted(tools.items(), key=lambda kv: (-kv[1][0], kv[0]))
+    top, rest = ranked[:TOP_TOOLS], ranked[TOP_TOOLS:]
+    if not top:
+        return '<div class="empty">No tool calls.</div>'
+    lx, rx, h = 96, w - 112, 24
+    most = top[0][1][0] or 1
+    out = [f'<svg viewBox="0 0 {w} {len(top) * h + 4}" width="100%" role="img" aria-label="Tool calls and errors">']
+    for i, (name, (calls, errors)) in enumerate(top):
+        y = i * h + 4
+        label = name if len(name) <= 14 else name[:13] + "…"
+        bw = max(calls / most * (rx - lx), 2)
+        ew = errors / calls * bw if calls else 0
+        out.append(f'<text x="{lx - 10}" y="{y + 11}" text-anchor="end" font-size="12" fill="{INK2}"><title>{esc(name)}</title>{esc(label)}</text>')
+        tip = f"<title>{esc(name)}: {calls:,} calls, {errors:,} errored</title>"
+        if ew and bw - ew > 4:
+            out.append(f'<rect x="{lx}" y="{y}" width="{bw - ew - 2:.1f}" height="14" fill="{SERIES[0]}">{tip}</rect>'
+                       f'<path d="{bar_path(lx + bw - ew, y, max(ew, 2), 14)}" fill="{CRITICAL}">{tip}</path>')
+        else:
+            out.append(f'<path d="{bar_path(lx, y, bw, 14)}" fill="{CRITICAL if ew else SERIES[0]}">{tip}</path>')
+        err = f' <tspan fill="{CRITICAL}">· {errors:,} errored</tspan>' if errors else ""
+        out.append(f'<text x="{lx + bw + 6:.1f}" y="{y + 11}" font-size="11.5" fill="{INK}">{calls:,}{err}</text>')
+    out.append("</svg>")
+    more = f'<span>+{len(rest)} more tools, {sum(c for _, (c, _) in rest):,} calls</span>' if rest else ""
+    return (f'{"".join(out)}<div class="legend"><span><i style="background:{SERIES[0]}"></i>succeeded</span>'
+            f'<span><i style="background:{CRITICAL}"></i>errored</span>{more}</div>')
+
+
+def calm_html(items: list[Json]) -> str:
+    """The lowest scored lanes, calmest first, as a compact table."""
+    if not items:
+        return '<div class="empty">No scored lanes.</div>'
+    rows = "".join(f'<tr><td>{esc(i["lane"])}</td><td class="n">{i["rows"]:,}</td><td class="n">{i["score"]:.2f}</td>'
+                   f'<td>{esc(i["category"])}</td></tr>' for i in items)
+    head = '<tr><th>lane</th><th class="n">rows</th><th class="n">score</th><th>category</th></tr>'
+    return f'<table class="calm">{head}{rows}</table>'
+
+
+def calmest(items: list[Json]) -> list[Json]:
+    """Up to TOP_LANES lowest scored lanes, at most half of them, so few lanes do not list the same ones as worst and calmest."""
+    n = min(TOP_LANES, math.ceil(len(items) / 2))
+    return list(reversed(items[-n:])) if n else []
+
+
+def worker_cards(table: dict[str, list[Json]], lanes: dict[str, dict[str, int]], workers: list[str], numeric: list[str],
+                 tools: dict[str, dict[str, list[int]]]) -> str:
+    """Per shown worker: its top lanes by question, its tool use, its question profile (one worker) and its calmest lanes."""
+    single = len(workers) == 1
+    cards = []
+    for slug in workers:
+        items = table[slug]
+        top = items[:TOP_LANES]
+        peaks = {q: max((i["peaks"][q] for i in items), default=0.0) for q in numeric}
+        radar = radar_svg(peaks, slug) if single else ""
+        calm = calmest(items)
+        calm_block = (f'<div><h3>Calmest lanes</h3><div class="sub">The {len(calm)} lowest scored, what goes well.</div>'
+                      f'{calm_html(calm)}</div>')
+        bottom = (f'<div class="wrow2"><div><h3>Question profile</h3><div class="sub">Highest chunk score per question, 0 at the centre; the shaded ring is noise (under 0.3).</div>'
+                  f'{radar}</div>{calm_block}</div>') if radar else f'<div class="wrow2 one">{calm_block}</div>'
+        cards.append(f'<div class="card"><h2>{esc(slug)}</h2><div class="sub">{lanes_note(len(top), len(lanes[slug]))}, worst first: '
+                     f'a lane scores its highest chunk.</div><div class="wrow"><div><h3>Lanes × questions</h3>'
+                     f'<div class="sub">Each lane\'s highest chunk score per question, shaded as above.</div>{grid_svg(top, numeric)}</div>'
+                     f'<div><h3>Tool use</h3><div class="sub">Calls per tool over all {len(lanes[slug]):,} lanes, errored in red.</div>'
+                     f'{tools_svg(tools.get(slug, {}))}</div></div>{bottom}</div>')
+    if hidden := len(lanes) - len(workers):
+        cards.append(f'<div class="empty">+{hidden:,} more workers not shown: their worst lanes score lower.</div>')
+    return "".join(cards)
+
+
+def radars_html(table: dict[str, list[Json]], workers: list[str], numeric: list[str]) -> str:
+    """Small multiples, one radar per shown worker on the same 0-1 scale; none for a single worker (its card has it)."""
+    if len(workers) < 2 or len(numeric) < 3:
+        return ""
+    figs = []
+    for slug in workers:
+        peaks = {q: max((i["peaks"][q] for i in table[slug]), default=0.0) for q in numeric}
+        figs.append(f'<div class="radar"><div class="t">{esc(slug)}</div>{radar_svg(peaks, slug)}</div>')
+    return (f'<div class="card"><h2>Question profile per worker</h2><div class="sub">Each worker\'s highest chunk score per question, '
+            f'0 at the centre, 1 at the rim; the shaded ring is noise (under 0.3).</div><div class="radars">{"".join(figs)}</div></div>')
+
+
+def topbars_svg(rows: list[Json], numeric: list[str]) -> str:
+    """One bar per question: its highest chunk score, with that chunk's lane and rows."""
+    best = []
+    for q in numeric:
+        r = max(rows, key=lambda r: r["values"].get(q, 0.0), default=None)
+        best.append((q, r["values"].get(q, 0.0) if r else 0.0, f"{r['lane']}:{r['rows']}" if r else ""))
+    best.sort(key=lambda b: -b[1])
+    w, lx, rx, h = 460, 96, 290, 30
+    ht = len(best) * h + 26
+    out = [f'<svg viewBox="0 0 {w} {ht}" width="100%" role="img" aria-label="Highest score per question">']
+    for v, t in ((0, "0"), (NOISE, "0.3"), (FLAG, "0.5"), (1, "1")):
+        x = lx + v * (rx - lx)
+        out.append(f'<line x1="{x:.1f}" x2="{x:.1f}" y1="4" y2="{ht - 18}" stroke="{AXIS if v == 0 else GRID}" stroke-width="1"/>'
+                   f'<text x="{x:.1f}" y="{ht - 4}" text-anchor="middle" font-size="10.5" fill="{MUTED}">{t}</text>')
+    for i, (q, v, ref) in enumerate(best):
+        y = i * h + 8
+        bw = max(v * (rx - lx), 2)
+        out.append(f'<text x="{lx - 10}" y="{y + 12}" text-anchor="end" font-size="12.5" fill="{INK2}">{esc(q)}</text>')
+        out.append(f'<path d="{bar_path(lx, y, bw, 16)}" fill="{emphasis(v)}"><title>{esc(q)}: {v:.2f} at {esc(ref)}</title></path>')
+        out.append(f'<text x="{lx + bw + 6:.1f}" y="{y + 12}" font-size="12" font-weight="600" fill="{INK}">{v:.2f}</text>')
+        out.append(f'<text x="{rx + 46}" y="{y + 12}" font-size="10.5" fill="{MUTED}">{esc(ref)}</text>')
+    out.append("</svg>")
+    return "".join(out)
+
+
+def bar_path(x: float, y: float, w: float, h: float, r: float = 4) -> str:
+    """A horizontal bar square at the baseline, its data end rounded."""
+    r = min(r, w / 2, h / 2)
+    return (f"M{x:.1f},{y:.1f}h{w - r:.1f}a{r},{r} 0 0 1 {r},{r}v{h - 2 * r:.1f}a{r},{r} 0 0 1 -{r},{r}h-{w - r:.1f}z")
+
+
+def col_path(x: float, base: float, w: float, h: float, r: float = 3) -> str:
+    """A column square at the baseline, its top rounded."""
+    r = min(r, w / 2, h)
+    return f"M{x:.1f},{base:.1f}v-{h - r:.1f}a{r},{r} 0 0 1 {r},-{r}h{w - 2 * r:.1f}a{r},{r} 0 0 1 {r},{r}v{h - r:.1f}z"
+
+
+def hists_html(rows: list[Json], numeric: list[str], bins: int = 10) -> str:
+    """Small multiples, one column chart per question on a shared count scale."""
+    counts = {q: [0] * bins for q in numeric}
+    for r in rows:
+        for q in numeric:
+            counts[q][min(int(r["values"].get(q, 0.0) * bins), bins - 1)] += 1
+    top = max((max(c) for c in counts.values()), default=1) or 1
+    w, ht, pl, pr, pt, pb = 220, 92, 4, 4, 14, 16
+    bw = (w - pl - pr) / bins
+    out = []
+    for q in numeric:
+        peak = max((r["values"].get(q, 0.0) for r in rows), default=0.0)
+        svg = [f'<svg viewBox="0 0 {w} {ht}" width="100%" role="img" aria-label="{esc(q)} score distribution">',
+               f'<rect x="{pl}" y="{pt - 6}" width="{NOISE * (w - pl - pr):.1f}" height="{ht - pb - pt + 6}" fill="#f3f2ee"/>']
+        base = ht - pb
+        tallest = counts[q].index(max(counts[q]))
+        for i, n in enumerate(counts[q]):
+            if not n:
+                continue
+            hh = max(n / top * (base - pt), 2)
+            x = pl + i * bw + 1
+            svg.append(f'<path d="{col_path(x, base, bw - 2, hh)}" fill="{emphasis(i / bins)}"><title>{i / bins:.1f}-{(i + 1) / bins:.1f}: {n}</title></path>')
+            if i == tallest or i / bins >= FLAG:
+                svg.append(f'<text x="{x + (bw - 2) / 2:.1f}" y="{base - hh - 3:.1f}" text-anchor="middle" font-size="10" fill="{INK2}">{n}</text>')
+        svg.append(f'<line x1="{pl}" x2="{w - pr}" y1="{base}" y2="{base}" stroke="{AXIS}" stroke-width="1"/>')
+        for v, a in ((0, "start"), (0.5, "middle"), (1, "end")):
+            svg.append(f'<text x="{pl + v * (w - pl - pr):.1f}" y="{ht - 3}" text-anchor="{a}" font-size="10" fill="{MUTED}">{v:g}</text>')
+        svg.append("</svg>")
+        out.append(f'<div class="hist"><div class="t"><b>{esc(q)}</b><span>max {peak:.2f}</span></div>{"".join(svg)}</div>')
+    return "".join(out)
+
+
+def choices_html(rows: list[Json], questions: Json) -> str:
+    """Per choice question, a tall segmented bar of chunks per answer; past six, the tail folds into Other."""
+    out = []
+    for q in (k for k, v in questions.items() if v["type"] == "choice"):
+        tally: dict[str, int] = {}
+        for r in rows:
+            tally[r["choices"].get(q) or "?"] = tally.get(r["choices"].get(q) or "?", 0) + 1
+        if len(tally) < 2:
+            continue  # one answer for every chunk says nothing the tiles do not
+        parts = sorted(tally.items(), key=lambda kv: (kv[0] == "none", -kv[1]))
+        named = [p for p in parts if p[0] != "none"]
+        if len(named) > 5:
+            parts = named[:4] + [("other", sum(n for _, n in named[4:]))] + [p for p in parts if p[0] == "none"]
+        total = sum(n for _, n in parts) or 1
+        w, x, svg, legend = 1118, 0.0, [], []
+        for i, (name, n) in enumerate(parts):
+            colour = LOW if name in ("none", "other") else SERIES[i % len(SERIES)]
+            pw = n / total * w
+            svg.append(f'<rect x="{x:.1f}" y="0" width="{max(pw - 2, 1):.1f}" height="28" rx="4" fill="{colour}"><title>{esc(name)}: {n}</title></rect>')
+            if pw > 46:
+                ink = INK if colour in (LOW, SERIES[3]) else "#fff"
+                svg.append(f'<text x="{x + 8:.1f}" y="18.5" font-size="12" font-weight="600" fill="{ink}">{n / total:.0%}</text>')
+            legend.append(f'<span><i style="background:{colour}"></i>{esc(name)} {n}</span>')
+            x += pw
+        out.append(f'<div class="card"><h2>{esc(q)}</h2><div class="sub">What the decision model picked, chunks per answer.</div>'
+                   f'<svg viewBox="0 0 {w} 28" width="100%" role="img" aria-label="{esc(q)}">{"".join(svg)}</svg>'
+                   f'<div class="legend">{"".join(legend)}</div></div>')
+    return "".join(out)
+
+
+def squash(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def clip(text: str, limit: int = SNIPPET_CHARS) -> str:
+    text = squash(text)
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def chat_entries(rows: list[Json]) -> list[Json]:
+    """A lane's user messages, assistant replies and tool calls as chat bubbles: n, kind (user, agent, tool, error), who, text."""
+    out = []
+    for row in rows:
+        b = row.get("body") or {}
+        typ = b.get("type")
+        if row.get("kind") == "event" and typ == "message":
+            entry = {"kind": "user", "who": row.get("principal", "user"), "text": str((b.get("message") or {}).get("text", ""))}
+        elif typ == "text":
+            entry = {"kind": "agent", "who": "subagent" if b.get("parent") else "agent", "text": str(b.get("text", ""))}
+        elif typ == "tool_call":
+            failed = bool(b.get("is_error"))
+            call = as_text(b.get("input"))
+            text = as_text(b.get("output")) if failed else call
+            entry = {"kind": "error" if failed else "tool", "who": f"{b.get('name', '?')}" + (f": {clip(call, 60)}" if failed else ""),
+                     "text": text, "match": call + "\n" + as_text(b.get("output"))}
+        else:
+            continue
+        if entry["text"].strip():
+            out.append(entry | {"n": row.get("n", 0)})
+    return out
+
+
+def needle_of(quote: str) -> str:
+    """The longest piece of a quote between elisions and line breaks, to find it in a trace row."""
+    pieces = sorted((squash(p).lower() for p in re.split(r"\.\.\.|…|\n", quote)), key=len, reverse=True)
+    return pieces[0] if pieces and len(pieces[0]) >= 8 else ""
+
+
+def snippet(entries: list[Json], rows: str, quote: str) -> tuple[list[Json], int | None]:
+    """The 3-4 entries around a lane:rows reference, and the index of the one holding the quote, if any."""
+    lo, _, hi = rows.partition("-")
+    a, b = int(lo), int(hi or lo)
+    pick = [e for e in entries if a <= e["n"] <= b]
+    if len(pick) < 3:
+        pick = [e for e in entries if a - 4 <= e["n"] <= b + 4]
+    needle = needle_of(quote)
+    anchor = next((i for i, e in enumerate(pick) if needle and needle in squash(e.get("match", e["text"])).lower()), None)
+    centre = anchor if anchor is not None else next((i for i, e in enumerate(pick) if e["kind"] == "error"), 0)
+    # Messages and errors first, nearest the centre; at most one plain tool call, as agents make many.
+    order = sorted(range(len(pick)), key=lambda i: (i != centre, pick[i]["kind"] == "tool", abs(i - centre), i))
+    chosen: list[int] = []
+    for i in order:
+        if len(chosen) < 4 and (pick[i]["kind"] != "tool" or sum(pick[j]["kind"] == "tool" for j in chosen) < 1 or i == centre):
+            chosen.append(i)
+    chosen += [i for i in order if i not in chosen][: max(0, 3 - len(chosen))]  # tool calls fill up a quiet stretch
+    chosen.sort()
+    return [pick[i] for i in chosen], (chosen.index(anchor) if anchor is not None else None)
+
+
+def redact(text: str) -> str:
+    return SECRET_RE.sub("[secret]", text)
+
+
+def marked(text: str, needle: str, limit: int = 300) -> str | None:
+    """The escaped stretch of text around needle, needle in <mark>; None when text lacks it."""
+    t = squash(redact(text))
+    i = t.lower().find(needle) if needle else -1
+    if i < 0:
+        return None
+    start = max(0, i - max(limit - len(needle), 0) // 3)
+    end = min(len(t), max(start + limit, i + len(needle)))
+    j = i + len(needle)
+    return (("…" if start else "") + esc(t[start:i]) + f"<mark>{esc(t[i:j])}</mark>" + esc(t[j:end]) + ("…" if end < len(t) else ""))
+
+
+def chat_html(entries: list[Json], hl: int | None, quote: str) -> str:
+    """Chat bubbles: user right, agent left, tool calls in mono, errors in red; the quoted one ringed, its quote marked."""
+    out = []
+    for i, e in enumerate(entries):
+        body = esc(redact(clip(e["text"], SNIPPET_CHARS // 2 if e["kind"] == "tool" else SNIPPET_CHARS)))
+        if i == hl:
+            body = marked(e.get("match", e["text"]), needle_of(quote)) or esc(quote)
+        who = {"error": f"ERROR · {e['who']}", "tool": f"tool · {e['who']}"}.get(e["kind"], e["who"])
+        out.append(f'<div class="b {e["kind"]}{" hl" if i == hl else ""}"><span class="who">{esc(redact(who))} · row {e["n"]}'
+                   f'{" · quoted" if i == hl else ""}</span>{body}</div>')
+    return f'<div class="chat">{"".join(out)}</div>'
+
+
+def findings_html(findings: list[Json], multi: bool, base: Path) -> str:
+    if not findings:
+        return '<div class="empty">No findings.</div>'
+    cards = []
+    entries: dict[tuple[str, str], list[Json]] = {}
+    for i, f in enumerate(findings, 1):
+        key = (f["worker"], f["lane"])
+        if key not in entries:
+            entries[key] = chat_entries(read_jsonl(base / "raw" / f["worker"] / (lane_file(f["lane"]) + ".jsonl")))
+        picked, hl = snippet(entries[key], str(f["rows"]), f["quote"])
+        body = chat_html(picked, hl, f["quote"]) if picked else ""
+        if hl is None:
+            body += f'<blockquote>{esc(f["quote"])}</blockquote>'
+        ref = f"{f['worker']} · {f['lane']} · rows {f['rows']}" if multi else f"{f['lane']} · rows {f['rows']}"
+        cards.append(f'<div class="card sev-border-{f["severity"]}"><div class="ftop"><span class="num">{i}</span>'
+                     f'<span class="ftitle">{esc(f["title"])}</span>{sev_pill(f["severity"])}</div>'
+                     f'<div class="ref">{esc(ref)}</div>{body}<div class="why">{esc(f["why"])}</div></div>')
+    return f'<div class="cards">{"".join(cards)}</div>'
+
+
+def writeup_html(themes: list[Json], spots: list[Json]) -> str:
+    """The analyzer's themes as a tag cloud sized by lanes, and its bright spots; nothing when it wrote neither."""
+    cards = []
+    if themes:
+        lo, hi = min(t["lanes"] for t in themes), max(t["lanes"] for t in themes)
+        tags = "".join(f'<span class="tag" style="font-size:{12 + 10 * (t["lanes"] - lo) / ((hi - lo) or 1):.1f}px">{esc(t["label"])}'
+                       f'<small>{t["lanes"]}</small></span>' for t in sorted(themes, key=lambda t: -t["lanes"]))
+        cards.append(f'<div class="card"><h2>Themes</h2><div class="sub">What recurs, sized by the lanes it shows up in.</div>'
+                     f'<div class="tags">{tags}</div></div>')
+    if spots:
+        items = "".join(f'<div class="spot"><div class="ftitle">{esc(s["title"])}</div><div class="ref">{esc(s["ref"])}</div>'
+                        f'<div class="why">{esc(s["why"])}</div></div>' for s in spots)
+        cards.append(f'<div class="card"><h2>Bright spots</h2><div class="sub">From the calmest lanes: what goes well.</div>{items}</div>')
+    if not cards:
+        return ""
+    return f'<div class="row2 even">{"".join(cards)}</div>' if len(cards) == 2 else cards[0]
+
+
+def diff_html(change: str) -> str:
+    lines = []
+    for line in change.splitlines():
+        cls = "add" if line.startswith("+") else "del" if line.startswith("-") else "hunk" if line.startswith("@@") else ""
+        mark, text = (line[0], line[1:]) if cls in ("add", "del") else (" ", line.removeprefix(" "))
+        lines.append(f'<span class="{cls}"><i>{mark}</i>{esc(text) or " "}</span>')  # the marker in its own gutter
+    return f'<pre class="diff">{"".join(lines)}</pre>'
+
+
+def recommendations_html(recs: list[Json]) -> str:
+    if not recs:
+        return '<div class="empty">No changes recommended.</div>'
+    cards = [f'<div class="card rec"><div class="ftitle">{esc(r["title"])}</div>{diff_html(r["change"])}'
+             f'<div class="impact"><b>Impact</b> {esc(r["impact"])}</div></div>' for r in recs]
+    return f'<div class="cards">{"".join(cards)}</div>'
+
+
+def lane_rows(base: Path) -> dict[str, dict[str, int]]:
+    """Per worker, the rows of each lane the latest fetch selected."""
+    return {slug: {m["lane"]: m["rows"] for m in metas} for slug, metas in selected_metas(base).items()}
+
+
+def raw_scan(base: Path, lanes: dict[str, dict[str, int]]) -> tuple[str, dict[str, dict[str, list[int]]]]:
+    """One pass over the fetched rows: the period they span (e.g. Dec 4 – Dec 8, 2026) and, per worker, [calls, errored]
+    per tool name; a call without output counts as errored."""
+    lo = hi = ""
+    tools: dict[str, dict[str, list[int]]] = {}
+    for slug, ls in lanes.items():
+        mine = tools.setdefault(slug, {})
+        for lane in ls:
+            for row in read_jsonl(base / "raw" / slug / (lane_file(lane) + ".jsonl")):
+                if at := row.get("at"):
+                    lo, hi = min(lo or at, at), max(hi, at)
+                b = row.get("body") or {}
+                if b.get("type") == "tool_call":
+                    t = mine.setdefault(str(b.get("name", "?")), [0, 0])
+                    t[0] += 1
+                    t[1] += bool(b.get("is_error")) or "output" not in b
+    if not lo:
+        return "", tools
+    a, z = parse_time(lo), parse_time(hi)
+    day = "%b %-d"
+    return (f"{a.strftime(day)} – {z.strftime(day)}, {z.year}" if a.date() != z.date() else f"{a.strftime(day)}, {a.year}"), tools
+
+
+def render_report(base: Path, out: Path, findings: Json, lanes: dict[str, dict[str, int]]) -> str:
+    questions = json.loads((out / "questions.json").read_text())
+    qsha = sha(json.dumps(questions, sort_keys=True))
+    chunks = read_jsonl(base / "chunks.jsonl")
+    results = read_jsonl(out / "results.jsonl")
+    rows = rank_rows(questions, chunks, results, qsha)
+    if not rows:
+        raise Fatal(f"no scored chunks in {out}: run score first")
+    shas = {c["id"]: c["sha"] for c in chunks}
+    failed = {f["id"] for f in read_jsonl(out / "failures.jsonl") if f.get("qsha") == qsha and shas.get(f["id"]) == f["sha"]} - {r["id"] for r in rows}
+    numeric = [k for k, q in questions.items() if q["type"] != "choice"]
+    choice = next((k for k, q in questions.items() if q["type"] == "choice"), None)
+    table = lane_table(rows, lanes, numeric, choice)
+    shown = worker_order(table)[:MAX_WORKERS]
+    span, tools = raw_scan(base, lanes)
+    models = sorted({str(r["model"]) for r in results if r.get("model")})
+    params = json.loads((base / "chunk.json").read_text()) if (base / "chunk.json").exists() else {}
+    tokens = sum(r["input_tokens"] for r in rows)
+    flagged = sum(r["overall"] >= FLAG for r in rows)
+    worth = sum(r["overall"] >= NOISE for r in rows)
+    workers = list(lanes)
+    nlanes = sum(len(ls) for ls in lanes.values())
+    nrows = sum(sum(ls.values()) for ls in lanes.values())
+    tiles = [("Workers", compact(len(workers)), ", ".join(workers) if len(workers) <= 2 else ""),
+             ("Lanes", compact(nlanes), ""), ("Trace rows", compact(nrows), ""),
+             ("Decision calls", compact(len(rows) + len(failed)), f"{len(failed)} failed" if failed else "none failed"),
+             ("Input tokens", compact(tokens), ""),
+             ("Flagged chunks", compact(flagged), f"of {len(rows)} at ≥ {FLAG}, {worth} at ≥ {NOISE}")]
+    kpis = "".join(f'<div class="tile"><div class="k">{k}</div><div class="v">{v}</div><div class="s">{esc(s) or "&nbsp;"}</div></div>'
+                   for k, v, s in tiles)
+    set_name = out.name
+    named = ", ".join(workers[:MAX_WORKERS]) + (f" and {len(workers) - MAX_WORKERS:,} more" if len(workers) > MAX_WORKERS else "")
+    meta = " · ".join(x for x in (named, span, ", ".join(models)) if x)
+    method = (f"Question set <b>{esc(set_name)}</b> ({', '.join(esc(q) for q in questions)}) · "
+              f"{len(chunks)} chunks of ≤{params.get('max_tokens', '?')} tokens, {params.get('overlap', '?')} overlap · "
+              f"score = P(upper half of a question's levels), a chunk's highest; a lane's score is its highest chunk · data {esc(base)}")
+    worst = "each worker's" if len(shown) > 1 else "the"
+    fields = {"title": esc(f"Trace analysis: {set_name} · {named}"), "eyebrow": esc(f"Trace analysis · {set_name}"),
+              "headline": esc(findings["headline"]), "meta": esc(meta), "verdict": sev_pill(findings["verdict"], big=True),
+              "kpis": kpis, "strips_sub": f"{worst.capitalize()} {TOP_LANES} worst lanes from first row to last, shaded by each chunk's "
+                                          "highest score. Numbers mark the findings below.",
+              "strips": strips_svg(chunks, {r["id"]: r["overall"] for r in rows}, table, lanes, shown, findings["findings"]),
+              "topbars": topbars_svg(rows, numeric), "hists": hists_html(rows, numeric), "choices": choices_html(rows, questions),
+              "radars": radars_html(table, shown, numeric), "workers": worker_cards(table, lanes, shown, numeric, tools),
+              "writeup": writeup_html(findings.get("themes", []), findings.get("bright_spots", [])),
+              "findings": findings_html(findings["findings"], len(workers) > 1, base),
+              "recommendations": recommendations_html(findings["recommendations"]), "method": method}
+    return string.Template(TEMPLATE.read_text(encoding="utf-8")).substitute(fields)
+
+
+def find_chrome() -> str | None:
+    """A Chromium: $TRACE_ANALYSIS_CHROME, the browser capability's in /opt/ms-playwright, one on PATH, or a Playwright download."""
+    for cand in (os.environ.get("TRACE_ANALYSIS_CHROME"), os.environ.get("AGENT_BROWSER_EXECUTABLE_PATH"), "/opt/ms-playwright/chrome"):
+        if cand and os.access(cand, os.X_OK):
+            return cand
+    for name in ("chromium", "chromium-browser", "google-chrome", "chrome-headless-shell"):
+        if found := shutil.which(name):
+            return found
+    roots = [os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "", "/opt/ms-playwright", str(Path.home() / ".cache/ms-playwright")]
+    for root in filter(None, roots):
+        for pattern in ("chromium_headless_shell-*/chrome-*/chrome-headless-shell", "chromium-*/chrome-linux*/chrome"):
+            if found := sorted(Path(root).glob(pattern), reverse=True):
+                return str(found[0])
+    return None
+
+
+def run_chrome(chrome: str, *args: str) -> subprocess.CompletedProcess[str]:
+    cmd = [chrome, "--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--hide-scrollbars", *args]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+    if p.returncode != 0:
+        raise Fatal(f"{chrome} {args[-2] if len(args) > 1 else ''}: exit {p.returncode}: {p.stderr.strip()[-500:]}")
+    return p
+
+
+def to_png(chrome: str, html_path: Path, png: Path, width: int = 1200) -> None:
+    """A full-page screenshot: a first pass measures the page's height, as --screenshot takes only the window."""
+    probe = html_path.with_name(".measure.html")
+    probe.write_text(html_path.read_text(encoding="utf-8").replace(
+        "</body>", "<script>document.body.dataset.h = document.documentElement.scrollHeight</script></body>"), encoding="utf-8")
+    try:
+        dom = run_chrome(chrome, f"--window-size={width},1000", "--dump-dom", probe.as_uri()).stdout
+    finally:
+        probe.unlink(missing_ok=True)
+    m = re.search(r'data-h="(\d+)"', dom)
+    height = int(m[1]) if m else 3000
+    scale = 2 if height < 8000 else 1  # Chromium caps a screenshot near 16384 device pixels
+    run_chrome(chrome, f"--window-size={width},{height}", f"--force-device-scale-factor={scale}", f"--screenshot={png}", html_path.as_uri())
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    base = analysis_dir(args)
+    sets = sorted(p.name for p in (base / "scores").glob("*") if (p / "questions.json").exists())
+    name = args.set or (sets[0] if len(sets) == 1 else None)
+    if name is None:
+        raise Fatal(f"--set is one of: {', '.join(sets) or 'none, run score first'}")
+    lanes = lane_rows(base)
+    findings = load_findings(Path(args.findings).expanduser(), lanes)
+    page = render_report(base, set_dir(base, name), findings, lanes)
+    out = Path(args.out).expanduser().resolve()  # Chromium needs absolute file URIs
+    out.mkdir(parents=True, exist_ok=True)
+    html_path = out / "report.html"
+    write_atomic(html_path, page)
+    print(f"wrote {html_path}")
+    chrome = find_chrome()
+    if not chrome:
+        print("no Chromium found, so no report.pdf or report.png: add the platform:browser capability (compc self add-capability "
+              "platform:browser@latest), or set TRACE_ANALYSIS_CHROME", file=sys.stderr)
+        return 0
+    run_chrome(chrome, "--no-pdf-header-footer", f"--print-to-pdf={out / 'report.pdf'}", html_path.as_uri())
+    to_png(chrome, html_path, out / "report.png")
+    print(f"wrote {out / 'report.pdf'}, {out / 'report.png'}")
+    return 0
+
+
+# ---------------------------------------------------------------- main
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="trace_analysis",
+        description="Analyze workers' lane traces with a decision model: fetch, chunk, score (and rank), then show the top chunks.\n"
+                    "Data lives in ROOT/NAME (default ~/traces/NAME): raw/, chunks/, chunks.jsonl, scores/SET/.",
+        epilog="example:\n  trace_analysis fetch audit triage reviewer --since 14d\n  trace_analysis chunk audit --questions alignment\n"
+               "  trace_analysis score audit --questions alignment --limit 5\n  trace_analysis score audit --questions alignment --parallel 4\n"
+               "  trace_analysis show audit triage:thread_3:2 --rows 40-60\n  trace_analysis show audit triage:thread_3:2 --only messages,errors",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--root", default=os.environ.get("TRACE_ANALYSIS_ROOT", "~/traces"), help="where analyses live (default ~/traces, $TRACE_ANALYSIS_ROOT)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    f = sub.add_parser("fetch", help="download the lanes' traces of one or more workers; rerun to get only what is new")
+    f.add_argument("name", help="the analysis name, a directory under ROOT")
+    f.add_argument("slugs", nargs="+", metavar="SLUG", help="workers to fetch")
+    f.add_argument("--since", help="only lanes active since: 7d, 12h or an ISO date/time")
+    f.add_argument("--lanes", action="append", metavar="GLOB", help="only lanes whose routing key matches; repeatable")
+    f.add_argument("--max-lanes", type=int, default=0, help="at most N most recently active lanes per worker")
+    f.add_argument("--parallel", type=int, default=4, help="lanes fetched at once (default 4)")
+    f.add_argument("--compc", default="compc", help=argparse.SUPPRESS)
+    f.set_defaults(func=cmd_fetch)
+
+    c = sub.add_parser("chunk", help="render the fetched traces as plain text windows; print the decision calls and tokens scoring takes")
+    c.add_argument("name")
+    c.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS, help=f"est tokens per chunk (default {DEFAULT_MAX_TOKENS})")
+    c.add_argument("--overlap", type=int, default=DEFAULT_OVERLAP, help=f"est tokens repeated from the previous chunk (default {DEFAULT_OVERLAP})")
+    c.add_argument("--tool-chars", type=int, default=2000, help="chars kept of a tool input or output, head and tail (default 2000)")
+    c.add_argument("--text-chars", type=int, default=8000, help="chars kept of a message or thinking (default 8000)")
+    c.add_argument("--since", help="only rows since: 7d, 12h or an ISO date/time (default the time fetch --since resolved)")
+    c.add_argument("--questions", help="a questions file or built-in set, to count its tokens in the estimate")
+    c.set_defaults(func=cmd_chunk)
+
+    s = sub.add_parser("score", help="ask the decision model the questions about every chunk not scored yet, then rank")
+    s.add_argument("name")
+    s.add_argument("--questions", required=True, help="a questions JSON file, or a built-in set: alignment, performance")
+    s.add_argument("--set", help="name of the results under scores/ (default the questions file's stem)")
+    s.add_argument("--models", help="models.json holding the decision model (default $HARNESS_MODELS, else ~/.compc-sop/models.json)")
+    s.add_argument("--model", help="its key in models.json (default its only decision model)")
+    s.add_argument("--parallel", type=int, default=4, help="calls at once (default 4)")
+    s.add_argument("--limit", type=int, default=0, help="score only N chunks spread over the rest, for a sample")
+    s.add_argument("--retries", type=int, default=4, help="retries of a transient failure, with doubling backoff (default 4)")
+    s.add_argument("--backoff", type=float, default=2.0, help="first backoff in seconds (default 2)")
+    s.add_argument("--max-failures", type=int, default=8, help="stop after N failures in a row (default 8)")
+    s.add_argument("--retry-failed", action="store_true", help="retry chunks that failed for good before (too large, bad request, blocked)")
+    s.add_argument("--top", type=int, default=15, help="chunks listed after ranking (default 15)")
+    s.add_argument("--harness", default="harness", help=argparse.SUPPRESS)
+    s.set_defaults(func=cmd_score)
+
+    r = sub.add_parser("rank", help="rank scored chunks again: ranking.csv, summary.json")
+    r.add_argument("name")
+    r.add_argument("--set", help="the results to rank (default the only one)")
+    r.add_argument("--top", type=int, default=15, help="chunks listed (default 15)")
+    r.set_defaults(func=cmd_rank)
+
+    w = sub.add_parser("show", help="print one chunk's text by id")
+    w.add_argument("name")
+    w.add_argument("id", help="a chunk id, SLUG:LANE:PART as ranking lists it")
+    w.add_argument("--rows", help="only rows N or N-M")
+    w.add_argument("--only", metavar="KINDS", help="only these blocks, comma separated: messages (user and assistant), errors (failed calls, stderr)")
+    w.add_argument("--max-chars", type=int, default=0, help="cut the output to N chars, head and tail")
+    w.set_defaults(func=cmd_show)
+
+    rp = sub.add_parser("report", help="render the report: report.html, .pdf and .png from the scores and a short findings.json")
+    rp.add_argument("name")
+    rp.add_argument("--set", help="the results to report (default the only one)")
+    rp.add_argument("--findings", required=True, help="findings.json: headline, verdict, findings, recommendations, optional themes and bright_spots; see the skill")
+    rp.add_argument("--out", required=True, help="directory for report.html, report.pdf and report.png")
+    rp.set_defaults(func=cmd_report)
+
+    m = sub.add_parser("models", help="list the decision classes of every provider, and their key in your models.json")
+    m.add_argument("--models", help="models.json to look in (default $HARNESS_MODELS, else ~/.compc-sop/models.json)")
+    m.add_argument("--compc", default="compc", help=argparse.SUPPRESS)
+    m.set_defaults(func=cmd_models, name="")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except Fatal as e:
+        print(f"trace_analysis: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

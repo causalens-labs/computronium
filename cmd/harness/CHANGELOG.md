@@ -1,5 +1,16 @@
 # harness changelog
 
+## 2026.12.09
+
+### Added
+
+- `harness decide --questions` asks several typed questions and prints JSON; a 404 reports as `not_found`.
+
+### Fixed
+
+- Claude runs without the ScheduleWakeup and Cron tools, whose wakeups could lose people's messages.
+- New lane messages reach the main agent; a subagent's tool call no longer takes them.
+
 ## 2026.12.08
 
 ### Added

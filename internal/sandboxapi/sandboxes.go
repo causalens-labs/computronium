@@ -13,15 +13,16 @@ import (
 
 // Sandbox is a VM a keyed command kept for its key's next command.
 type Sandbox struct {
-	ID        string     `json:"id"`
-	Key       string     `json:"key"`
-	ImageID   string     `json:"image_id"`
-	Build     int64      `json:"build" doc:"The image's build it booted from"`
-	State     string     `json:"state" enum:"busy,standby,stopping,stopped,removing" doc:"busy: a command runs in it. standby: idle and running. stopping: being stopped to make room for queued work. stopped: idle with only its disk kept, booted again by its key's next command. removing: being deleted"`
-	Resources Resources  `json:"resources" doc:"Its VM's size; stopped, it holds only its disk of the capacity"`
-	CreatedAt time.Time  `json:"created_at"`
-	LastUsed  time.Time  `json:"last_used" doc:"When a command last took or left it; the least recently used idle VMs are stopped or removed first to make room"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty" doc:"When an idle one is removed; unset while busy"`
+	ID             string     `json:"id"`
+	Key            string     `json:"key"`
+	ImageID        string     `json:"image_id"`
+	Build          int64      `json:"build" doc:"The image's build it booted from"`
+	State          string     `json:"state" enum:"busy,standby,stopping,stopped,removing" doc:"busy: a command runs in it. standby: idle and running. stopping: being stopped to make room for queued work or because its escalation ended. stopped: idle with only its disk kept, booted again by its key's next command. removing: being deleted"`
+	Resources      Resources  `json:"resources" doc:"Its VM's size; stopped, it holds only its disk of the capacity"`
+	CreatedAt      time.Time  `json:"created_at"`
+	LastUsed       time.Time  `json:"last_used" doc:"When a command last took or left it; the least recently used idle VMs are stopped or removed first to make room"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty" doc:"When an idle one is removed; unset while busy"`
+	EscalatedUntil *time.Time `json:"escalated_until,omitempty" doc:"When the escalation it is bound to ends, stopping it if idle; unset without one"`
 }
 
 func sandboxView(sb gen.Sandbox) Sandbox {
@@ -29,6 +30,7 @@ func sandboxView(sb gen.Sandbox) Sandbox {
 		ID: sb.ID, Key: sb.Key, ImageID: sb.ImageID, Build: sb.Build, State: sb.State,
 		Resources: resources(Capacity{CPU: sb.Cpu, MemoryBytes: sb.MemoryBytes, DiskBytes: sb.DiskBytes}),
 		CreatedAt: parseTime(sb.CreatedAt), LastUsed: parseTime(sb.LastUsed), ExpiresAt: parseNullTime(sb.ExpiresAt),
+		EscalatedUntil: parseNullTime(sb.EscalatedUntil),
 	}
 }
 

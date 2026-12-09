@@ -58,8 +58,8 @@ provider's), in its SOP's `models.json` under a key. A worker may have several: 
 and a lane's env `MODEL` picks another.
 
 ```
-compc self set-model gemini/gemini-3.8-flash --param effort=high          # yourself; --worker SLUG another worker
-compc self set-model anthropic/claude-opus-5-5 --key deep --no-default    # another model, the default kept
+compc self set-model gemini/gemini-3.8-flash --param effort=high -m "Cheaper for routine tasks"   # yourself; --worker SLUG another worker
+compc self set-model anthropic/claude-opus-5-5 --key deep --no-default -m "A deep model for hard lanes"   # another model, the default kept
 compc workers create triage ... --model platform:local/Qwen3.8-27B --harness pi
 compc workers create triage ... --model anthropic/claude-opus-5-5,effort=high --model gemini/gemini-3.8-flash,key=fast
 ```
@@ -87,7 +87,7 @@ add others by hand, e.g. H2O Lightning behind an openai-compatible provider:
 
 ```
 compc models classes create platform:lightning h2o-lightning --kind decision
-compc self set-model platform:gemini/gemini-decision-1     # added beside your models; the default stays
+compc self set-model platform:gemini/gemini-decision-1 -m "Rejection check"   # added beside your models; the default stays
 ```
 
 A worker may hold several, each with no harness, and none is ever `sop.env`'s or a lane's `MODEL`. A caller names one
@@ -101,8 +101,8 @@ sop.env's `TINY_MODEL` names a models.json key as the tiny model: a small, cheap
 each run and titles new threads. Empty, neither happens.
 
 ```
-compc self set-model anthropic/claude-haiku-4-5 --key tiny --no-default && compc self tiny-model tiny
-compc self tiny-model --unset                                  # --worker SLUG for another worker
+compc self set-model anthropic/claude-haiku-4-5 --key tiny --no-default -m "A tiny model" && compc self tiny-model tiny -m "Title threads"
+compc self tiny-model --unset -m "No summaries"                # --worker SLUG for another worker
 compc tenants config worker-defaults set --tiny-model anthropic/claude-haiku-4-5,effort=low   # developers: what new workers get
 ```
 

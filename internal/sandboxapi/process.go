@@ -64,10 +64,13 @@ func (ProcessLauncher) RemoveImage(context.Context, string) error { return nil }
 // Boot has nothing to boot: jobs run on the host.
 func (ProcessLauncher) Boot(context.Context, SandboxSpec) error { return nil }
 
+// Rebind has nothing to rebind: credentials arrive with each job.
+func (ProcessLauncher) Rebind(context.Context, SandboxSpec) error { return nil }
+
 // Exec runs the job with the agent's logic in this process, writing logs straight into spec.LogDir.
 func (ProcessLauncher) Exec(ctx context.Context, spec SandboxSpec, job sandboxagent.Job, cancel <-chan struct{}) (sandboxagent.Status, error) {
 	// Not a boundary: egress hosts are not enforced and credentials arrive as their real values.
-	job = withCredentialValues(job, spec.Credentials)
+	job = withCredentialValues(job, slices.Concat(spec.Credentials, spec.EscalationCredentials))
 	// ctx's error, as smolvm's exec would fail, so a deadline or shutdown is not recorded as a cancel.
 	return sandboxagent.Run(ctx, processConfig(spec.ID, spec.LogDir), job, cancel), ctx.Err()
 }

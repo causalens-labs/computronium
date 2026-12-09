@@ -25,7 +25,7 @@ func (c *Client) ArchiveThread(ctx context.Context, tenant, worker string, threa
 	return call[Thread](ctx, c, http.MethodPost, apiPath("tenants", tenant, "workers", worker, "threads", strconv.Itoa(int(thread)), op), nil)
 }
 
-// CreateThread starts a thread on worker's board with its first message.
+// CreateThread starts a thread on worker's board with its first message, or empty with no body.
 func (c *Client) CreateThread(ctx context.Context, tenant, worker string, body CreateThreadInBody) (Thread, error) {
 	return call[Thread](ctx, c, http.MethodPost, apiPath("tenants", tenant, "workers", worker, "threads"), body)
 }

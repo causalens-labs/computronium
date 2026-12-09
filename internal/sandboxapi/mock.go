@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/causalens-labs/computronium/internal/sandboxagent"
@@ -153,7 +154,7 @@ func (l *MockLauncher) Exec(ctx context.Context, spec SandboxSpec, job sandboxag
 		return status, fmt.Errorf("clear an earlier job's cancel file, pid file and logs: %w", err)
 	}
 	// Not a boundary: egress hosts are not enforced and credentials arrive as their real values.
-	data, err := json.Marshal(withCredentialValues(job, spec.Credentials))
+	data, err := json.Marshal(withCredentialValues(job, slices.Concat(spec.Credentials, spec.EscalationCredentials)))
 	if err != nil {
 		return status, fmt.Errorf("encode job: %w", err)
 	}
@@ -191,6 +192,11 @@ func (l *MockLauncher) Stop(ctx context.Context, id string) error {
 	}
 	const empty = "rm -rf /run/* /run/.[!.]* /run/..?* /tmp/* /tmp/.[!.]* /tmp/..?*"
 	return l.jail(context.WithoutCancel(ctx), dir, io.Discard, "", nil, "sh", "-c", empty)
+}
+
+// Rebind restarts the sandbox as Stop does: credentials arrive with each job, and egress is not enforced.
+func (l *MockLauncher) Rebind(ctx context.Context, spec SandboxSpec) error {
+	return l.Stop(ctx, spec.ID)
 }
 
 // Remove deletes the sandbox's dir.

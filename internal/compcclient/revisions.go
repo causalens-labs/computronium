@@ -30,20 +30,26 @@ type ModelPicks struct {
 	DefaultModel string       `json:"default_model,omitempty"`
 }
 
-// ForkRevision proposes a copy of revision from (nil: current) or, when config is set, config, with picks applied when not nil.
-func (c *Client) ForkRevision(ctx context.Context, tenant, worker string, from *int32, config json.RawMessage, picks *ModelPicks) (WorkerRevision, error) {
+// ForkRevision proposes a copy of revision from (nil: current) or, when config is set, config, with picks applied when not nil
+// and description saying what it changes and why.
+func (c *Client) ForkRevision(ctx context.Context, tenant, worker string, from *int32, config json.RawMessage, picks *ModelPicks, description string) (WorkerRevision, error) {
 	body := struct {
-		From   *int32          `json:"from,omitempty"`
-		Config json.RawMessage `json:"config,omitempty"`
+		From        *int32          `json:"from,omitempty"`
+		Config      json.RawMessage `json:"config,omitempty"`
+		Description string          `json:"description,omitempty"`
 		*ModelPicks
-	}{from, config, picks}
+	}{from, config, description, picks}
 	return call[WorkerRevision](ctx, c, http.MethodPost, apiPath("tenants", tenant, "workers", worker, "revisions"), body)
 }
 
-// UpdateRevision replaces a proposal's config, if its etag is still etag.
-func (c *Client) UpdateRevision(ctx context.Context, tenant, worker, revision, etag string, config json.RawMessage) (WorkerRevision, error) {
+// UpdateRevision replaces a proposal's config, and its description unless empty, if its etag is still etag.
+func (c *Client) UpdateRevision(ctx context.Context, tenant, worker, revision, etag string, config json.RawMessage, description string) (WorkerRevision, error) {
+	var q url.Values
+	if description != "" {
+		q = url.Values{"description": {description}}
+	}
 	var out WorkerRevision
-	err := c.do(ctx, http.MethodPut, apiPath("tenants", tenant, "workers", worker, "revisions", revision), config, &out, header{"If-Match", `"` + etag + `"`})
+	err := c.do(ctx, http.MethodPut, apiPath("tenants", tenant, "workers", worker, "revisions", revision)+query(0, "", q), config, &out, header{"If-Match", `"` + etag + `"`})
 	return out, err
 }
 

@@ -187,12 +187,21 @@ func services(bundle, dir string, env map[string]string) []child {
 			"SANDBOX_AGENT_BIN=" + filepath.Join(bundle, "guest", "sandbox_agent"), "SANDBOX_SMOLVM_NET_BACKEND=virtio-net",
 		}, sandboxCapacity(env)...)},
 		// Guests get compc's and satchelfs' loopback URLs with the gateway as host.
-		{name: "compc_service", addr: net.JoinHostPort(env[keyListen], strconv.Itoa(portCompc)), argv: []string{bin("compc_service")}, ready: httpReady(compcURL + "/readyz"), live: httpReady(compcURL + "/livez"), env: []string{
+		{name: "compc_service", addr: net.JoinHostPort(env[keyListen], strconv.Itoa(portCompc)), argv: []string{bin("compc_service")}, ready: httpReady(compcURL + "/readyz"), live: httpReady(compcURL + "/livez"), env: append([]string{
 			"DATABASE_URL=" + pgURL("compc", env[keyCompcDB], "compc"), "COMPC_LISTEN_ADDR=" + net.JoinHostPort(env[keyListen], strconv.Itoa(portCompc)),
-			"COMPC_INSECURE_COOKIES=true", "COMPC_ENCRYPTION_KEY=" + env[keyEncryption], "COMPC_PUBLIC_URL=" + compcURL,
+			"COMPC_INSECURE_COOKIES=true", "COMPC_ENCRYPTION_KEY=" + env[keyEncryption], "COMPC_APPROVAL_SIGNING_KEY=" + env[keyApproval],
+			"COMPC_PUBLIC_URL=" + compcURL,
 			"COMPC_GUEST_GATEWAY=" + guestGateway, "COMPC_RUNTIME_DIR=" + filepath.Join(bundle, "runtime_dir"),
-		}},
+		}, agoraEnv(env)...)},
 	}
+}
+
+// agoraEnv passes secrets.env's COMPC_AGORA_URL on when set; empty opts out of update checks.
+func agoraEnv(env map[string]string) []string {
+	if v, ok := env["COMPC_AGORA_URL"]; ok {
+		return []string{"COMPC_AGORA_URL=" + v}
+	}
+	return nil
 }
 
 // childAddrs are where the children listen: loopback, which the probes use, and compc's saved address.
@@ -247,6 +256,7 @@ func deleteVMs(ctx context.Context, bundle, home string) {
 		}
 		return out, nil
 	}
+	begin("sandbox", "deleting VMs")
 	out, err := smolvm("machine", "ls", "--json")
 	var machines []struct {
 		Name string `json:"name"`
@@ -254,14 +264,15 @@ func deleteVMs(ctx context.Context, bundle, home string) {
 	if err == nil && len(bytes.TrimSpace(out)) > 0 {
 		err = json.Unmarshal(out, &machines)
 	}
+	deleted := 0
 	for _, m := range machines {
 		if strings.HasPrefix(m.Name, "sbx-") && err == nil {
-			_, err = smolvm("machine", "delete", "-f", "--name", m.Name)
+			if _, err = smolvm("machine", "delete", "-f", "--name", m.Name); err == nil {
+				deleted++
+			}
 		}
 	}
-	if err != nil {
-		say("warning: delete the VMs: %v", err)
-	}
+	_ = finish(strconv.Itoa(deleted), err, "") //nolint:errcheck // printed on its progress line; computronium is stopping anyway.
 }
 
 // printReady says where the UI, logs and CLI credentials are, and after the first run where a model's key and provider go.
@@ -275,7 +286,8 @@ func printReady(listen, dir, secretsPath, start string, first bool) {
 			}
 		}
 	}
-	say("\nComputronium is running; Ctrl-C stops it, and %s starts it again.", start)
+	say("\nComputronium is running; Ctrl-C stops it with its sandbox VMs, and %s starts it again.\n"+
+		"Wait for \"Computronium stopped\": a second Ctrl-C or kill -9 leaves VMs running until its next start.", start)
 	for _, u := range urls {
 		say("  UI    %s", u)
 	}

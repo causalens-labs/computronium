@@ -19,6 +19,7 @@ import (
 //nolint:gosec // names of secrets, not secrets.
 const (
 	keyEncryption   = "COMPC_ENCRYPTION_KEY"
+	keyApproval     = "COMPC_APPROVAL_SIGNING_KEY"
 	keySandboxToken = "SANDBOX_ADMIN_TOKEN"
 	keyStoreToken   = "SATCHELFS_ADMIN_TOKEN"
 	keyPGPassword   = "POSTGRES_PASSWORD"
@@ -69,6 +70,7 @@ func writeEnv(path string, env map[string]string) error {
 func generateSecrets(env map[string]string) error {
 	for key, gen := range map[string]func() (string, error){
 		keyEncryption: func() (string, error) { return random(32, base64.StdEncoding.EncodeToString) },
+		keyApproval:   func() (string, error) { return random(32, base64.StdEncoding.EncodeToString) },
 		keySandboxToken: func() (string, error) {
 			return random(20, func(b []byte) string { return "sba_" + hex.EncodeToString(b) })
 		},

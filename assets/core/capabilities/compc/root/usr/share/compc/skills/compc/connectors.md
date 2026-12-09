@@ -171,7 +171,7 @@ Forgejo host: add it to the same integration (a custom one) or another.
 ### When nothing happens
 
 `compc inbound deliveries SLUG` lists what an inbound connector received, newest first, with each worker's outcome.
-`compc connectors deliveries INBOUND [--worker W]` and the worker page's Configuration tab show one worker's. Each
+`compc connectors deliveries INBOUND [--worker W]` and the worker's connector page (About, Integrations tab) show one worker's. Each
 delivery is `queued` with its lane, or `dropped` with why: the type's reason (`the bot's own event`), `no rule
 matches`, `a rule drops it: match {...}`, a routing key error, or `over 60 events a minute`. One no worker's rules match
 is listed once on the inbound connector. Nothing listed means Computronium never accepted it. Check the source's own

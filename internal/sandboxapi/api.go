@@ -753,12 +753,20 @@ type createCommandIn struct {
 		EgressHosts      []string          `json:"egress_hosts,omitempty" required:"false" maxItems:"256" doc:"Limits the VM's egress to these: a hostname, *.domain (its subdomains, not domain itself), an IP or a CIDR. Empty or absent allows all egress. Part of the spec"`
 		Credentials      []CredentialIn    `json:"credentials,omitempty" required:"false" maxItems:"100" doc:"Secrets the guest only sees as placeholders; never stored, and a retry answering an existing command ignores them"`
 		Keep             *Keep             `json:"keep,omitempty" required:"false" doc:"Keeps the VM idle after the command, for the next command of the same key; part of the spec"`
+		Escalation       *EscalationIn     `json:"escalation,omitempty" required:"false" doc:"Extra egress and credentials until a time; its hosts and until are part of the spec"`
 	}
+}
+
+// EscalationIn is temporary extra access: a kept VM of the key differing only in it is rebound in place, keeping its disk.
+type EscalationIn struct {
+	EgressHosts []string       `json:"egress_hosts,omitempty" required:"false" maxItems:"256" doc:"Added to egress_hosts; ignored when egress is open"`
+	Credentials []CredentialIn `json:"credentials,omitempty" required:"false" maxItems:"100" doc:"Added to credentials, as theirs; never stored"`
+	Until       time.Time      `json:"until" doc:"When it ends: the command is cancelled then, and an idle VM bound to it is stopped"`
 }
 
 // Keep has a command leave its VM idle for ttl_seconds after it finished or was cancelled, holding its capacity and
 // replica until queued work stops or removes it. The next command of the key, image build, egress_hosts and credentials
-// runs in it, booting it again only if stopped; any other command of the key retires it.
+// runs in it, booting it again only if stopped, and rebinding it first if its escalation differs; any other retires it.
 type Keep struct {
 	Key        string `json:"key" minLength:"1" maxLength:"200" doc:"Commands of one key share its idle VM; a command whose key's VM is busy boots another"`
 	TTLSeconds int64  `json:"ttl_seconds" minimum:"1" maximum:"86400" doc:"Idle time after which the VM is removed, within a minute"`
@@ -788,30 +796,38 @@ type Step struct {
 
 // Command is a VM of an image running setup, command and teardown once: a fresh VM, or a kept one of its key.
 type Command struct {
-	ID              string     `json:"id"`
-	ImageID         string     `json:"image_id"`
-	State           string     `json:"state" enum:"queued,running,finished,cancelled,failed,lost" doc:"finished: the agent ran every phase (see each result); failed and lost: the sandbox itself failed (see error)"`
-	ExitCode        *int       `json:"exit_code,omitempty" doc:"Of the command phase, when it exited"`
-	CancelRequested bool       `json:"cancel_requested"`
-	Error           string     `json:"error,omitempty"`
-	Setup           *Step      `json:"setup,omitempty"`
-	Command         *Step      `json:"command,omitempty"`
-	Teardown        *Step      `json:"teardown,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-	StartedAt       *time.Time `json:"started_at,omitempty"`
-	Build           *int64     `json:"build,omitempty" doc:"The image's build it ran on, set once it started"`
-	EndedAt         *time.Time `json:"ended_at,omitempty"`
-	EgressHosts     []string   `json:"egress_hosts,omitempty" doc:"Egress allow list; absent when egress is open"`
-	Keep            *Keep      `json:"keep,omitempty"`
-	SandboxID       string     `json:"sandbox_id,omitempty" doc:"The VM it runs in, set once it started; commands that share it reused a kept VM"`
+	ID              string      `json:"id"`
+	ImageID         string      `json:"image_id"`
+	State           string      `json:"state" enum:"queued,running,finished,cancelled,failed,lost" doc:"finished: the agent ran every phase (see each result); failed and lost: the sandbox itself failed (see error)"`
+	ExitCode        *int        `json:"exit_code,omitempty" doc:"Of the command phase, when it exited"`
+	CancelRequested bool        `json:"cancel_requested"`
+	Error           string      `json:"error,omitempty"`
+	Setup           *Step       `json:"setup,omitempty"`
+	Command         *Step       `json:"command,omitempty"`
+	Teardown        *Step       `json:"teardown,omitempty"`
+	CreatedAt       time.Time   `json:"created_at"`
+	StartedAt       *time.Time  `json:"started_at,omitempty"`
+	Build           *int64      `json:"build,omitempty" doc:"The image's build it ran on, set once it started"`
+	EndedAt         *time.Time  `json:"ended_at,omitempty"`
+	EgressHosts     []string    `json:"egress_hosts,omitempty" doc:"Egress allow list; absent when egress is open"`
+	Keep            *Keep       `json:"keep,omitempty"`
+	Escalation      *Escalation `json:"escalation,omitempty" doc:"Its escalation's hosts and end, without credentials"`
+	SandboxID       string      `json:"sandbox_id,omitempty" doc:"The VM it runs in, set once it started; commands that share it reused a kept VM"`
+}
+
+// Escalation is a command's stored escalation: its extra egress and its end.
+type Escalation struct {
+	EgressHosts []string  `json:"egress_hosts,omitempty"`
+	Until       time.Time `json:"until"`
 }
 
 // commandSpec is a command's stored spec: the agent's job, without env, flattened with the command's egress allow list
 // and keep.
 type commandSpec struct {
 	sandboxagent.Job
-	EgressHosts []string `json:"egress_hosts,omitempty"`
-	Keep        *Keep    `json:"keep,omitempty"`
+	EgressHosts []string    `json:"egress_hosts,omitempty"`
+	Keep        *Keep       `json:"keep,omitempty"`
+	Escalation  *Escalation `json:"escalation,omitempty"`
 }
 
 func commandView(c gen.Command) Command {
@@ -819,7 +835,7 @@ func commandView(c gen.Command) Command {
 		ID: c.ID, ImageID: c.ImageID, State: c.State, ExitCode: nil, CancelRequested: c.CancelRequested == 1, Error: c.Error,
 		Setup: nil, Command: nil, Teardown: nil,
 		CreatedAt: parseTime(c.CreatedAt), StartedAt: parseNullTime(c.StartedAt), EndedAt: parseNullTime(c.EndedAt), Build: nil,
-		EgressHosts: nil, Keep: nil, SandboxID: c.SandboxID.String,
+		EgressHosts: nil, Keep: nil, Escalation: nil, SandboxID: c.SandboxID.String,
 	}
 	if c.Build.Valid {
 		out.Build = &c.Build.Int64
@@ -829,7 +845,7 @@ func commandView(c gen.Command) Command {
 		return out
 	}
 	job := spec.Job
-	out.EgressHosts, out.Keep = spec.EgressHosts, spec.Keep
+	out.EgressHosts, out.Keep, out.Escalation = spec.EgressHosts, spec.Keep, spec.Escalation
 	var status *sandboxagent.Status
 	if c.Status.Valid {
 		status = new(sandboxagent.Status)
@@ -882,7 +898,18 @@ func (s *Service) createCommand(ctx context.Context, in *createCommandIn) (*crea
 		}
 		onEnd = &hook{url: b.OnEnd.URL, headers: b.OnEnd.Headers}
 	}
-	creds, egressErr := validEgress(b.EgressHosts, b.Credentials, b.Env)
+	var extra EscalationIn
+	if b.Escalation != nil {
+		extra = *b.Escalation
+	}
+	creds, egressErr := validEgress(escalatedEgress(b.EgressHosts, extra.EgressHosts), slices.Concat(b.Credentials, extra.Credentials), b.Env)
+	var esc *Escalation
+	var escCreds []Credential
+	if b.Escalation != nil {
+		esc = &Escalation{EgressHosts: extra.EgressHosts, Until: extra.Until.UTC()}
+		creds, escCreds = creds[:len(b.Credentials)], creds[len(b.Credentials):]
+		checks = append(checks, validEscalation(*esc, escCreds, time.Now()))
+	}
 	if err := errors.Join(append(checks, egressErr)...); err != nil {
 		return nil, huma.Error422UnprocessableEntity("invalid command", err)
 	}
@@ -905,8 +932,8 @@ func (s *Service) createCommand(ctx context.Context, in *createCommandIn) (*crea
 	spec := commandSpec{Job: sandboxagent.Job{
 		Setup: toStep(b.Setup), Command: toStep(&b.Command), Teardown: toStep(b.Teardown), Env: nil, PassEnv: nil,
 		KillGrace: time.Duration(b.KillGraceSeconds) * time.Second, LogLimitBytes: s.cfg.LogLimitBytes,
-	}, EgressHosts: b.EgressHosts, Keep: b.Keep}
-	c, created, err := s.enqueue(ctx, id.String(), img.ID, spec, commandInput{env: b.Env, credentials: creds}, onEnd)
+	}, EgressHosts: b.EgressHosts, Keep: b.Keep, Escalation: esc}
+	c, created, err := s.enqueue(ctx, id.String(), img.ID, spec, commandInput{env: b.Env, credentials: creds, escalation: escCreds}, onEnd)
 	if errors.Is(err, errCommandIDTaken) {
 		return nil, huma.Error409Conflict(err.Error())
 	}

@@ -1,25 +1,71 @@
 # computronium changelog
 
+## 2026.12.09
+
+### Highlights
+
+- **Approvals, built in.** Workers can now ask you before they act. Approve or deny right from the thread or your
+  inbox, with every request and decision signed and kept on the record.
+- **Escalation profiles: more power, exactly when you say.** Give a worker extra access (hosts, integrations,
+  secrets) for one task, for up to 24 hours. You approve it, the worker gets to work, and the access ends on its own.
+- **A home for every worker.** The new About page brings a worker's models, integrations, capabilities, security, SOP
+  and history together in one place, all editable where you see them.
+- **Send files with your message.** Attach files from the UI or the CLI and your worker picks them up at once.
+
+### Also new
+
+- PDFs open right in the browser.
+- Worker revisions carry a short description, so you can see what changed at a glance.
+- The Home page shows your workers as a table or as a graph of who delegates to whom.
+- Threads and lanes are more reliable: everything you write reaches your worker, even while it is busy.
+- New `trace_analysis` capability for reviewing how your workers perform.
+
+### Upgrading
+
+Database migrations run on start.
+
 ## 2026.12.08
 
-### Added
+### Highlights
 
-- `compose.yaml` for production: runs the installed package in stock images, with per-service secrets and `/dev/kvm`
-  instead of a privileged container; `install.sh --no-start` installs without starting.
-- Production installation docs, with the sandbox service running on the host under systemd.
-- Every runtime dir carries the compc CLI and skill downloads, built once per install.
-- Slugs may contain dashes.
+- **Several models per worker.** Give a worker more than one model and pick one per lane. A small "tiny" model titles
+  threads and keeps lane summaries up to date, so your main model doesn't spend tokens on housekeeping.
+- **Decision models and a pre-run safety check.** Add decision models (a new model class kind). A worker can use one to
+  check each run before it starts and reject unsafe requests.
+- **Tenant defaults.** Set default models, tiny model, capabilities and integrations for every new worker in a tenant,
+  on the new Tenant configuration page.
+- **Workers inherit the platform SOP.** Workers use the platform's default SOP files instead of their own copies, so
+  updates to the platform reach them.
 
-### Changed
+### Threads and lanes
 
-- Database migrations: compc 00011–00017 and harness 003 run on start.
-- Platform worker defaults come only from the deployed runtime dir's `defaults` and are held in memory; workers
-  inherit the platform's default SOP files.
+- Edit and delete your own messages; only the lanes that read a post are told about the change.
+- Threads show how many tool calls a worker made between messages, and tool calls show up as soon as they start.
+- Change your display name, as a user or a worker.
+- A lane's page shows its VM and can reset it.
+- Workers read other lanes more cheaply, and resume with only what changed in memory and lanes.
 
-### Fixed
+### Workers, models and secrets
 
-- Fails fast with a hint when a port it needs is taken, and rechecks the address compc picked.
-- Says how to start it again after it stops.
+- Worker developers can manage model providers and integrations. Secret values are only readable inside a lane run,
+  never in image builds.
+- Edit an integration's secrets: rename or remove keys, switch kind, edit allowed hosts. Deleting an integration
+  detaches it from its workers.
+- Reminders list active ones first and forecast their next fires.
+- The Connect AI page downloads the compc CLI and its skill, served by every install.
+- Names (slugs) can contain dashes.
+- No more lane notices when an image builds or a proposal is approved.
+
+### Install and run
+
+- A production `compose.yaml`, docs for a production install with the sandbox under systemd, and `install.sh
+  --no-start`.
+- Stops with a clear message when a port it needs is taken, and says how to start it again.
+
+### Upgrading
+
+Database migrations run on start. Platform worker defaults now come from the install's `runtime_dir/defaults` instead of
+the database.
 
 ## 2026.12.07
 

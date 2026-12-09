@@ -36,14 +36,14 @@ compc workers get triage     # groups ready, image unbuilt -> queued -> building
   A cpu, memory, disk or slots change alone resizes the image on its node without a build, once running lane runs end;
   each lane's next run gets a fresh VM, as a kept VM is reused only at the same size. Secrets, SOP files (`setup.sh`,
   prompts), mounts and `egress_hosts` reach each lane run at its start, so changing them never rebuilds.
-- A failed build is not retried by itself. `compc workers rebuild-image triage` (Rebuild image on the worker or About
-  page; a human member who may use the worker or a developer may run it, a member worker may not) builds again from the
+- A failed build is not retried by itself. `compc workers rebuild-image triage` (Rebuild image on the About page; a
+  human member who may use the worker or a developer may run it, a member worker may not) builds again from the
   current revision with the same inputs, e.g. after a fix outside the revision, a moved base image tag, a Computronium
   deploy. Running lane runs keep their image, and new ones
   start on the last built image until the new one is built. Moving or deleting a tag the image's refs name, or a
   Computronium deploy that changes the runtime, marks it out of date; `compc workers get triage` shows why, and only a
   rebuild clears it.
-- `compc workers clone triage --slug triage2` (the worker page's Clone worker) copies a worker's current revision
+- `compc workers clone triage --slug triage2` (the About page's Clone worker) copies a worker's current revision
   (same pins), flags and memory, not its threads or lanes. The clone builds its own image.
 
 ## Egress and credentials
@@ -86,6 +86,7 @@ Each thread of its board wakes the worker's lane `thread_N`, and its replies pos
 
 ```sh
 compc threads create "Sort issue 12" "Please sort it." --worker triage   # prints 1
+compc threads create "Sort Q4" "Please sort it." --attach q4.csv --worker triage   # the file first, then one wake
 compc threads show 1 --worker triage
 compc inbox                                   # threads a worker answered since you last posted
 compc lanes send daily --worker triage --text "Post the standup."   # a lane without a thread: no reply posted
@@ -116,9 +117,9 @@ command at a time, approved at once. It builds on your own open proposal on that
 
 ```sh
 compc self --worker triage                              # its model, capabilities, integrations, size, files
-compc self set-model gemini/gemini-3.8-pro --worker triage
-compc self add-capability py_data --worker triage
-compc self edit --worker triage                         # its files into ~/proposal-triage; then compc self push ~/proposal-triage
+compc self set-model gemini/gemini-3.8-pro --worker triage -m "Harder tickets need a stronger model"
+compc self add-capability py_data --worker triage -m "Chart ticket volume"
+compc self edit --worker triage                         # its files into ~/proposal-triage; then compc self push ~/proposal-triage -m TEXT
 ```
 
 A revision is the worker's whole config and its own SOP files. Change it as files ([self_edit.md](self_edit.md) describes them),
@@ -127,7 +128,7 @@ then approve:
 ```sh
 compc workers checkout triage /tmp/triage
 compc workers status /tmp/triage
-compc workers push /tmp/triage                         # proposes revision N
+compc workers push /tmp/triage -m "Shorter replies"    # proposes revision N; -m (what and why) is required
 compc revisions diff N --worker triage
 compc revisions approve N --worker triage              # approving an older revision rolls back
 ```

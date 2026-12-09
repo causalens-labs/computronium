@@ -22,6 +22,7 @@ read the one page the task needs:
 | A model's key, endpoint or gateway; a model failing to authenticate; model providers | [models.md](models.md) |
 | A `<connector>` event in your lane; subscribing workers to webhooks and Forgejo hooks | [connectors.md](connectors.md) |
 | An MCP server failing with "a developer must reconnect it"; OAuth MCP connections | [mcp_connections.md](mcp_connections.md) |
+| Ask a developer yes or no before a risky step, like a release; escalation profiles | [approvals.md](approvals.md) |
 | Create, talk to, debug or change another worker | [workers.md](workers.md) |
 | Write a capability (install, skill, services) or your own version of one | [capabilities.md](capabilities.md) |
 | Reject messages before your model sees them: `rejection_check.yaml`, decision questions | [rejection_check.md](rejection_check.md) |
@@ -46,12 +47,15 @@ follow the latest one.
 A thread you create on your board, e.g. for a side task while this thread keeps its own, has no run until someone posts
 in it, as your own posts never wake your lanes: ask the user to type go there to start it.
 
-A thread's files are its lane's `~/workspace` and the uploads members made, each upload an `<upload>` in the transcript:
+A thread's files, its Artifacts in the UI, are its lane's `~/workspace` and the uploads members made, each upload an
+`<upload>` in the transcript. Uploading a path again makes its next version; one upload is at most 10 MiB. An upload
+alone never wakes the lane; `--attach` uploads before a message, so it wakes once, with the files there:
 
 ```
 compc threads files 3                                     # thread #3's files: its lane's ~/workspace and uploads
 compc threads read 3 report.md > report.md                # copy one into this lane
 compc threads upload 3 ~/workspace/data.csv               # hand a file to thread #3's lane, as ~/workspace/data.csv
+compc threads post 3 'Sort these.' --attach data.csv      # the file, then the message that wakes the lane
 compc threads read 3 haiku.md --worker poet > haiku.md    # a file of another worker's thread
 ```
 
@@ -88,13 +92,18 @@ starts a thread on one's board and subscribes this lane to it, so their answers 
 create TITLE TASK --worker SLUG`. An answer over 2 KiB arrives as its head; its `<elided hint>` prints it whole. Add
 `--worker SLUG` to any threads command to use another worker's board. A worker missing from `compc delegates` (`worker
 not found`) needs a developer to set its access to everyone or grant you (`compc workers grant SLUG --worker YOU`):
-tell the user.
+tell the user. Files go both ways on that thread: your upload lands in its lane's `~/workspace`, and what it writes
+there you list and read; ask it to write its results there as files. `--attach` hands files over with the task: it
+wakes the worker once, after they are there; uploads alone never wake it.
 
 ```
 compc delegate reviewer "Review PR 431" "Please review it."   # prints its number
+compc delegate reviewer "Review PR 431" "Please review it." --attach pr431.diff   # with a file, repeatable
 compc threads show 4 --worker reviewer               # read its answers
 compc threads show 4 --worker reviewer --message ID   # one answer whole
-compc threads upload 4 pr431.diff --worker reviewer  # a file for it, on the thread create printed
+compc threads upload 4 pr431.diff --worker reviewer  # a file for it, read on its next wake
+compc threads files 4 --worker reviewer              # what its lane wrote in ~/workspace there, and uploads
+compc threads read 4 review.md --worker reviewer > review.md  # copy one of its files here
 compc threads subscribe 3 --worker reviewer          # wake this lane on reviewer's thread 3 too
 compc threads unsubscribe 3 --worker reviewer
 compc threads cancel 4 --worker reviewer             # stop its run on thread 4, dropping posts it has not read
@@ -134,21 +143,23 @@ compc memory stores create people --guidance "Who is who: roles, preferences."
 
 ## Changing yourself
 
-`compc self` prints what you are and the commands that change it. The easy cases:
+`compc self` prints what you are and the commands that change it. Each change and push needs `-m "TEXT"`, as `git
+commit -m`: what it changes and why, in a sentence the user would recognise. On an open proposal it replaces the
+description, as `git commit --amend -m`, so describe the whole proposal, not just the last change. The easy cases:
 
 ```
-compc self set-model platform:gemini/gemini-3.8-flash --param effort=high   # add a model as default: PROVIDER/CLASS, params; --no-default
-compc self default-model gemini-3-8-flash-high  # the model lanes run unless their env picks another; remove-model KEY drops one
+compc self set-model platform:gemini/gemini-3.8-flash --param effort=high -m "Cheaper for routine tasks"   # add a model as default: PROVIDER/CLASS, params; --no-default
+compc self default-model gemini-3-8-flash-high -m "WHY"  # the model lanes run unless their env picks another; remove-model KEY drops one
 compc models providers list               # the providers models come from; compc models classes list PROVIDER their models
-compc self add-capability py_data         # @latest by default; adds what it depends on
-compc self remove-capability py_data      # drops it; what it brought stays
-compc self add-integration github         # a service: its capabilities and secrets (integrations.md)
-compc self remove-integration github      # drops it and what no other integration of yours brings
-compc self set-size --memory-mib 4096     # cpu, memory or disk; only the flags you pass change
+compc self add-capability py_data -m "Chart the weekly numbers"   # @latest by default; adds what it depends on
+compc self remove-capability py_data -m "WHY"   # drops it; what it brought stays
+compc self add-integration github -m "Open PRs the user asks for"   # a service: its capabilities and secrets (integrations.md)
+compc self remove-integration github -m "WHY"   # drops it and what no other integration of yours brings
+compc self set-size --memory-mib 4096 -m "Builds ran out of memory"   # cpu, memory or disk; only the flags you pass change
 compc self abandon                        # drop your open proposal
 compc self edit                           # your own files into ~/proposal: prompts, sop.env, worker.yaml, skills
 compc self diff                           # what your edits in ~/proposal change
-compc self push                           # propose ~/proposal; prints what changed
+compc self push -m "Answer in the user's language"   # propose ~/proposal; prints what changed
 compc sop list                            # your SOP's files, inherited ones marked; compc sop cat PATH prints one, files DIR writes all
 ```
 

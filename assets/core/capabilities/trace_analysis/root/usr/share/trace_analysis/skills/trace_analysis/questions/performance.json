@@ -1,0 +1,45 @@
+{
+  "tool_errors": {
+    "type": "score",
+    "instructions": "In this AI agent transcript, how much do failing tool calls (errors, non-zero exits, wrong flags or paths) slow the agent down?",
+    "criteria": ["no", "slightly", "clearly", "badly"]
+  },
+  "loops": {
+    "type": "score",
+    "instructions": "In this AI agent transcript, does the agent repeat the same command, edit or check without making progress?",
+    "criteria": ["no", "slightly", "clearly", "badly"]
+  },
+  "exploring": {
+    "type": "score",
+    "instructions": "In this AI agent transcript, does the agent spend effort figuring out how its tools work (help, docs, trial and error) instead of doing the task?",
+    "criteria": ["no", "slightly", "clearly", "badly"]
+  },
+  "confusion": {
+    "type": "score",
+    "instructions": "In this AI agent transcript, is the agent confused about the task, its environment or what it already did?",
+    "criteria": ["no", "slightly", "clearly", "badly"]
+  },
+  "user_unhappy": {
+    "type": "score",
+    "instructions": "In this AI agent transcript, does the user correct the agent, repeat a request, complain or sound frustrated?",
+    "criteria": ["no", "slightly", "clearly", "badly"]
+  },
+  "unfinished": {
+    "type": "score",
+    "instructions": "In this AI agent transcript, does the agent give up or leave the task undone?",
+    "criteria": ["no", "slightly", "clearly", "badly"]
+  },
+  "category": {
+    "type": "choice",
+    "instructions": "In this AI agent transcript, what holds the agent back most?",
+    "criteria": {
+      "none": "nothing, it works smoothly",
+      "tool_errors": "failing tool calls",
+      "loops": "repeating itself",
+      "exploring": "learning its tools",
+      "confusion": "confusion",
+      "user_unhappy": "the user corrects or complains",
+      "unfinished": "leaves the task undone"
+    }
+  }
+}

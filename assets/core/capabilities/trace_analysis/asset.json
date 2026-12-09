@@ -1,0 +1,1 @@
+{"name": "Trace analysis", "description": "Scores workers' lane traces with a decision model and reports alignment or performance problems: the trace_analysis skill and CLI", "version": "1"}

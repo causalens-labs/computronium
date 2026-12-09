@@ -477,6 +477,9 @@ func (m Manager) command(session Session) []string {
 		case session.SystemPrompt != "":
 			argv = append(argv, "--append-system-prompt", session.SystemPrompt)
 		}
+		if !session.Lean {
+			argv = append(argv, "--disallowedTools="+claudeWaitTools)
+		}
 		if len(session.MCPServers) > 0 {
 			// The = form, as --mcp-config takes several values.
 			argv = append(argv, "--mcp-config="+m.claudeMCPPath(session.ID))
@@ -603,6 +606,11 @@ var codexLeanConfig = []string{
 	"project_doc_max_bytes=0", "skills.bundled.enabled=false", "include_permissions_instructions=false", `web_search="disabled"`,
 	"features.apps=false", "features.plugins=false", "features.remote_plugin=false", "features.plugin_discovery_prefetch=false",
 }
+
+// claudeWaitTools keep a run alive and idle until they fire: claude -p waits for them as background work, and no tool
+// call means no updates hook, so posts queue unseen behind it until a cancel drops them. compc reminders wake a lane
+// with a new run instead.
+const claudeWaitTools = "ScheduleWakeup,CronCreate,CronDelete,CronList"
 
 // claudeLeanTools are a shell and file reading, plus the Skill tool when the session has skills, or none with NoTools.
 func claudeLeanTools(session Session) string {

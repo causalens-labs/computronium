@@ -58,7 +58,7 @@ included; leave `build_egress_hosts` unset unless you know them. How a worker's 
 
 ## Contexts
 
-`contexts` are what a user picks in the thread composer's "Add context" dialog. Each one's `injection` goes before
+`contexts` are what a user picks in the thread composer's "Add files or contexts" dialog. Each one's `injection` goes before
 their message, as `<context capability="platform:r_did" slug="diff-in-diff">INJECTION</context>`.
 
 ```json
@@ -109,8 +109,8 @@ compc capabilities push /tmp/pg --to tenant:pg                 # prints tenant:p
 ```
 
 Then name the pushed version in a revision's `sandbox.capabilities`: `compc self edit`, replace
-`platform:postgres@latest` with `tenant:pg@N` in `~/proposal/worker.yaml`, and `compc self push`; or `compc self
-add-capability tenant:pg@N`. Name your versions by number: your pushes do not move `latest`. An edited payload at a
+`platform:postgres@latest` with `tenant:pg@N` in `~/proposal/worker.yaml`, and `compc self push -m TEXT`; or `compc self
+add-capability tenant:pg@N -m TEXT`. Name your versions by number: your pushes do not move `latest`. An edited payload at a
 version that exists is refused, so each edit raises `asset.json`'s version.
 
 A ref names the version its tag points at when the image builds. A member's version waits for a developer's review

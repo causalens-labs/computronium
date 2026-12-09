@@ -79,7 +79,9 @@ func (s Store) writeUpdates(id string, u *Updates) error {
 
 // UpdatesHook is `harness updates-hook`: it checks the session's updates for event (tool or stop) and returns what the hook
 // prints for kind: pi and opencode the raw text, claude and codex PostToolUse JSON; empty when there is nothing to deliver.
-func (m Manager) UpdatesHook(ctx context.Context, id, kind, event string) (string, error) {
+// input is the hook's stdin, read for a claude or codex tool event: a subagent's tool call gets nothing and leaves the
+// updates pending for the main agent, as the pi and opencode hooks skip one.
+func (m Manager) UpdatesHook(ctx context.Context, id, kind, event string, input io.Reader) (string, error) {
 	id, err := canonical(id)
 	if err != nil {
 		return "", err
@@ -87,12 +89,24 @@ func (m Manager) UpdatesHook(ctx context.Context, id, kind, event string) (strin
 	if event != "tool" && event != "stop" || !slices.Contains([]string{"pi", "opencode", "claude", "codex"}, kind) {
 		return "", fmt.Errorf("want --kind pi, opencode, claude or codex and --event tool or stop, not %q and %q", kind, event)
 	}
+	if event == "tool" && (kind == "claude" || kind == "codex") && subagentHookInput(input) {
+		return "", nil
+	}
 	out, err := m.checkUpdates(ctx, id, event == "stop")
 	if err != nil || out == "" || kind == "pi" || kind == "opencode" || event == "stop" {
 		return out, err
 	}
 	data, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": "PostToolUse", "additionalContext": out}})
 	return string(data), wrap("encode hook output", err)
+}
+
+// subagentHookInput reports whether a PostToolUse hook's input JSON is from a subagent's tool call, which claude marks with
+// agent_id. Unreadable input counts as the main agent's, so updates still arrive.
+func subagentHookInput(input io.Reader) bool {
+	var hook struct {
+		AgentID string `json:"agent_id"`
+	}
+	return input != nil && json.NewDecoder(input).Decode(&hook) == nil && hook.AgentID != ""
 }
 
 // checkUpdates runs the session's updates Cmd, unless a tool check finds the last check within the interval, and returns its

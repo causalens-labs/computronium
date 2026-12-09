@@ -318,8 +318,11 @@ func say(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, format+"\n", a...) //nolint:errcheck // nowhere to report a failed status line.
 }
 
-// lock takes the state dir's lock, held until the returned file is closed.
-func lock(run string) (*os.File, error) {
+// stateLock is the state dir's lock.
+type stateLock struct{ f *os.File }
+
+// lock takes the state dir's lock, held until the returned lock is closed.
+func lock(run string) (*stateLock, error) {
 	f, err := os.OpenFile(filepath.Join(run, "computronium.lock"), os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- the state dir's lock.
 	if err != nil {
 		return nil, fmt.Errorf("open lock: %w", err)
@@ -327,5 +330,11 @@ func lock(run string) (*os.File, error) {
 	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { // #nosec G115 -- a descriptor.
 		return nil, errors.Join(errors.New("another computronium is running on this state dir"), f.Close())
 	}
-	return f, nil
+	return &stateLock{f}, nil
+}
+
+// Close releases the lock. It unlocks before closing: a child forked meanwhile holds a copy of the descriptor
+// until it execs, and closing alone would leave the lock held through that copy.
+func (l *stateLock) Close() error {
+	return errors.Join(syscall.Flock(int(l.f.Fd()), syscall.LOCK_UN), l.f.Close()) // #nosec G115 -- a descriptor.
 }

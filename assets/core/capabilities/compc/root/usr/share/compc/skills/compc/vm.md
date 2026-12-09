@@ -2,10 +2,11 @@
 
 ## Where files live
 
-- `~/workspace`: this lane's files, kept across its runs. Members see only files here: put files you share in the
-  thread here (not ones delivered elsewhere, like a pushed repo or an email). Only work for the user, never your own
-  files.
-- `~/shared`: every lane's, kept across runs: work that spans runs and lanes, what other lanes reuse.
+- `~/workspace`: this lane's files, kept across its runs, which members see as the thread's Artifacts ("save it to
+  your artifacts" means here). Put files you share in the thread here (not ones delivered elsewhere, like a pushed repo
+  or an email). Only work for the user, never your own files.
+- `~/shared`: every lane's, kept across runs: work that spans runs and lanes, what other lanes reuse. Members see it
+  too, as your shared artifacts: the Artifacts tab's robot switch flips from the thread's files to these.
 - `~/workspace` and `~/shared` are slow network mounts, each write a version: keep them for files to keep or share, and
   draft in `/tmp`, then copy in once. Only they survive a VM refresh. They are separate mounts, so links between them
   fail: `cp` instead. They refuse `.git`, `node_modules`, `.venv` and `__pycache__` ("Permission denied") and hold at
@@ -26,7 +27,9 @@ you installed are gone: work in both, and [setup.sh](#setupsh) redoes what a fre
 says which. The last VM is kept up to `worker.yaml`'s `sandbox.keep_seconds` (default 21600, 6h; at most 86400; 0
 never keeps; a developer approves raising it), unless other work needs the room, the image, size, egress or
 credentials changed, or the run failed: the next run then starts fresh from the last good cache. A VM stopped for room
-keeps only its disk: no processes but its [services](#services), which start again, no `/run` or `/tmp`.
+keeps only its disk: no processes but its [services](#services), which start again, no `/run` or `/tmp`. An
+[escalation](approvals.md#escalation-profiles) starting or ending restarts the kept VM the same way: the disk stays,
+background processes, `/run` and `/tmp` do not.
 
 ## setup.sh
 

@@ -66,11 +66,11 @@ End by asking whether to apply it. Change what they ask and propose again. Apply
 
 One proposal, in self_edit.md's order:
 
-1. `compc self add-integration SLUG` for each integration that exists, `compc self add-capability SLUG` for each other
+1. `compc self add-integration SLUG -m TEXT` for each integration that exists, `compc self add-capability SLUG -m TEXT` for each other
    capability.
 2. `compc self edit`, write the job as the `# Your job` section of `~/proposal/prompts/job_PERSONA.md`, which the
    default system prompt includes (`PERSONA` from `sop.env`, usually `default`), replacing one already there, the rest
-   unchanged; then `compc self diff` and `compc self push`.
+   unchanged; then `compc self diff` and `compc self push -m "Set up for the user's job"`.
 3. `compc memory add STORE 'TEXT'` for each entry: `notes` unless a store fits better (`compc memory stores`).
 4. `compc reminders create SLUG --cron '...' --timezone TZ --lane LANE --text '...'` for each reminder, LANE as in
    "Where things live", its text saying exactly what to do and where the result goes.

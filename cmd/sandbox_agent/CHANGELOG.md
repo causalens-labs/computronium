@@ -1,5 +1,11 @@
 # sandbox_agent changelog
 
+## 2026.12.09
+
+### Changed
+
+- No user-visible changes; released with Computronium 2026.12.09.
+
 ## 2026.12.08
 
 ### Changed

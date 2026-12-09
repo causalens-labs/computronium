@@ -1,5 +1,16 @@
 # sandbox_service changelog
 
+## 2026.12.09
+
+### Added
+
+- A kept VM that differs only in its escalation (extra egress hosts and credentials until a time) is rebound in place,
+  keeping its disk; access ends with the window.
+
+### Changed
+
+- Migration 00002 (sandbox escalation) runs on start.
+
 ## 2026.12.08
 
 ### Changed

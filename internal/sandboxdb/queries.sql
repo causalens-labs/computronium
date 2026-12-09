@@ -155,14 +155,16 @@ SELECT * FROM sandboxes WHERE key = ? AND state IN ('standby', 'stopping', 'stop
 
 -- name: InsertBusySandbox :exec
 -- A kept command's fresh VM, of its image's current build.
-INSERT INTO sandboxes (id, key, image_id, build, cpu, memory_bytes, disk_bytes, binding, state, created_at, last_used)
-SELECT sqlc.arg(id), sqlc.arg(key), i.id, i.build, i.cpu, i.memory_bytes, i.disk_bytes, sqlc.arg(binding), 'busy', sqlc.arg(now), sqlc.arg(now)
+INSERT INTO sandboxes (id, key, image_id, build, cpu, memory_bytes, disk_bytes, binding, escalation, escalated_until, state, created_at, last_used)
+SELECT sqlc.arg(id), sqlc.arg(key), i.id, i.build, i.cpu, i.memory_bytes, i.disk_bytes, sqlc.arg(binding), sqlc.narg(escalation), sqlc.narg(escalated_until),
+    'busy', sqlc.arg(now), sqlc.arg(now)
 FROM images i WHERE i.id = sqlc.arg(image_id);
 
 -- name: ClaimIdle :execrows
 -- Hands an idle sandbox, standby or stopped as planned, to a command, unless it expired or its image moved on (a new
--- build or size) meanwhile.
-UPDATE sandboxes SET state = 'busy', running = 1, last_used = sqlc.arg(now), expires_at = NULL
+-- build or size) meanwhile, bound to the command's escalation.
+UPDATE sandboxes SET state = 'busy', running = 1, last_used = sqlc.arg(now), expires_at = NULL,
+    escalation = sqlc.narg(escalation), escalated_until = sqlc.narg(escalated_until)
 WHERE sandboxes.id = sqlc.arg(id) AND sandboxes.state = sqlc.arg(state) AND sandboxes.expires_at > sqlc.arg(now)
   AND EXISTS (SELECT 1 FROM images i WHERE i.id = sandboxes.image_id AND i.state = 'ready' AND i.build = sandboxes.build
     AND (i.cpu, i.memory_bytes, i.disk_bytes) = (sandboxes.cpu, sandboxes.memory_bytes, sandboxes.disk_bytes));
@@ -171,11 +173,19 @@ WHERE sandboxes.id = sqlc.arg(id) AND sandboxes.state = sqlc.arg(state) AND sand
 -- Retires the key's idle sandbox, so another can idle under the key.
 UPDATE sandboxes SET state = 'removing' WHERE key = ? AND state IN ('standby', 'stopped');
 
--- name: IdleSandbox :exec
-UPDATE sandboxes SET state = 'standby', last_used = sqlc.arg(now), expires_at = sqlc.arg(expires_at) WHERE id = sqlc.arg(id) AND state = 'busy';
+-- name: IdleSandbox :one
+-- A busy sandbox idles as standby, or as stopping when its escalation ended, so its credentials' values go at once.
+UPDATE sandboxes SET last_used = sqlc.arg(now), expires_at = sqlc.arg(expires_at),
+    state = CASE WHEN escalated_until IS NOT NULL AND escalated_until <= sqlc.arg(now) THEN 'stopping' ELSE 'standby' END
+WHERE id = sqlc.arg(id) AND state = 'busy'
+RETURNING state;
 
 -- name: RetireIdle :execrows
 UPDATE sandboxes SET state = 'removing' WHERE id = ? AND state IN ('standby', 'stopped');
+
+-- name: StopEscalatedStandbys :execrows
+-- Stops the standbys whose escalation ended, so their credentials' values go with the VM's start.
+UPDATE sandboxes SET state = 'stopping' WHERE state = 'standby' AND escalated_until <= sqlc.arg(now);
 
 -- name: StopStandby :execrows
 UPDATE sandboxes SET state = 'stopping' WHERE id = ? AND state = 'standby';

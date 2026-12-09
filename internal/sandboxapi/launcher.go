@@ -42,6 +42,9 @@ type SandboxSpec struct {
 	EgressHosts []string
 	// Credentials are substituted by the host on HTTPS to their hosts; the guest sees a placeholder. Never stored.
 	Credentials []Credential
+	// EscalationHosts widen a restricted EgressHosts, and EscalationCredentials add to Credentials, while an escalation lasts.
+	EscalationHosts       []string
+	EscalationCredentials []Credential
 }
 
 // Credential is a secret the guest holds as a placeholder in Env, swapped for Value on HTTPS requests to Hosts.
@@ -76,6 +79,9 @@ type Launcher interface {
 	// Boot makes sandbox spec.ID run from its image's pack: it creates it if missing and starts it when stopped. A failed
 	// Boot may leave a sandbox for Remove.
 	Boot(ctx context.Context, spec SandboxSpec) error
+	// Rebind restarts an existing sandbox, running or stopped, bound to spec's escalation instead of its own, keeping its
+	// disk; the rest of its binding is spec's already. A failed Rebind leaves the sandbox fit only for Remove.
+	Rebind(ctx context.Context, spec SandboxSpec) error
 	// Exec has a booted sandbox's agent run job, then copies the agent's logs into spec.LogDir, also when it failed. Once
 	// cancel closes, the agent cancels (teardown still runs), including when it closed before the agent started.
 	// Cancelling ctx aborts the job without teardown. A failed or aborted Exec leaves the sandbox fit only for Remove.

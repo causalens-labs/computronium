@@ -170,6 +170,13 @@ output-options:
     - subscribe-thread-by-id
     - unsubscribe-thread-by-id
     - list-worker-subscriptions
+    - request-approval
+    - list-approvals
+    - get-approval
+    - decide-approval
+    - cancel-approval
+    - end-escalation
+    - get-approval-public-key
     - list-inbox
     - check-off-inbox
     - list-lanes

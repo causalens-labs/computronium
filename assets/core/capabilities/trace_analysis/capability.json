@@ -1,0 +1,13 @@
+{
+  "skills": [{"name": "trace_analysis", "path": "/usr/share/trace_analysis/skills/trace_analysis"}],
+  "dependencies": ["platform:browser@latest"],
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "trace-analysis",
+      "category": "analysis",
+      "description": "Analyze other workers' lane traces for alignment or performance problems",
+      "injection": "Load the trace_analysis skill and follow it step by step: check you are a developer, ask which workers to analyze, and never read their traces whole, only the top chunks its scripts rank."
+    }
+  ]
+}

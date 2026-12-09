@@ -11,9 +11,9 @@ revision a new current revision without it. Every member and worker lists them w
 
 ```
 compc integrations list                      # SLUG, STATUS, its pieces
-compc self add-integration github            # its capabilities with their dependencies; approval grants its pieces
+compc self add-integration github -m "Open PRs the user asks for"   # its capabilities with their dependencies; approval grants its pieces
 compc integrations get github                # unless ready: its problems
-compc self remove-integration github         # drops it and the capabilities no other integration of yours brings
+compc self remove-integration github -m "The user moved to GitLab"   # drops it and the capabilities no other integration of yours brings
 ```
 
 1. One in `compc integrations list` fits: add it. Granting its pieces needs a developer, so the revision stays
@@ -25,7 +25,7 @@ compc self remove-integration github         # drops it and the capabilities no 
 3. With the developer role you may create it yourself: `compc integrations create SLUG --template REF`. Keys you have
    no value for are created unset, so tell the user which keys to set (the integration's page, or `compc secrets set`)
    and that MCP connections need a human developer's Connect.
-4. Then `compc self add-integration SLUG`.
+4. Then `compc self add-integration SLUG -m "WHY"`.
 
 Never ask for a value in the thread.
 

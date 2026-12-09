@@ -273,8 +273,8 @@ writes it once; a 4xx but 408 and 429 drops it), and after the turn the rest get
 code. The run's exit 0 checkpoints the elements.
 --updates CMD hands new lane events to the model while the run works, for any harness, new session or resumed. CMD (e.g.
 compc lanes updates) runs with /bin/sh -c in the session's cwd and the run's env, for at most 30s; a failure or timeout is
-logged to stderr and counts as no output. At a tool boundary it runs at most once per --updates-interval (default 2s, a
-flocked updates.ID file in HARNESS_DIR), and its output reaches the model: pi and opencode as a steered user message (an extension or
+logged to stderr and counts as no output. At a tool boundary of the main agent (not a subagent) it runs at most once per
+--updates-interval (default 2s, a flocked ID/updates-checked file in HARNESS_DIR), and its output reaches the model: pi and opencode as a steered user message (an extension or
 plugin in the session dir), claude and codex as PostToolUse hook context. The hooks run harness updates-hook. After each
 turn that succeeds CMD always runs, and its output is the message of another turn of the session, at most
 --updates-max-turns (default 5) more. Every update delivered is recorded in the session as a user item.
@@ -311,7 +311,7 @@ timeout, or a callback that cannot run or exits other than 0 or 1 (127 for a typ
 error, the callback's stderr included, goes only to stderr and the turn's system message. A google provider's decision
 model is called on the Gemini Decisions API with GEMINI_API_KEY, an openai-compatible one on {base_url}/systemone with
 its api_key_env, read from the run's env. With --resume ID, --models is allowed with --rejection-check, for its model. A JSON log line on stderr gives the check's p_yes, latency and reason;
-harness decide asks a question on its own, e.g. as the callback. The check is a filter, not a security boundary: whoever can edit FILE, or
+harness decide asks a question on its own, e.g. as the callback, or several typed ones as JSON with --questions FILE. The check is a filter, not a security boundary: whoever can edit FILE, or
 the harness binary, can drop it.
   harness run --models models.json --model default --rejection-check rejection_check.yaml "$message"`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -486,9 +486,18 @@ func updatesHookCommand(manager *harness.Manager) *cobra.Command {
 		Short: "Check a running session's --updates and print what its harness hands the model (run by harness hooks)",
 		Long: `Run the --updates CMD of the session's current run and print its output for the harness kind: pi and opencode the text,
 claude and codex {"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":OUT}}, or nothing. A tool event
-runs CMD only when --updates-interval has passed since the last check; a stop event always does.`,
+runs CMD only when --updates-interval has passed since the last check; a stop event always does. For claude and codex a
+tool event reads the hook input on stdin (unless it is a terminal) and skips a subagent's tool call (agent_id set), leaving
+updates for the main agent.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			out, err := manager.UpdatesHook(cmd.Context(), id, kind, event)
+			input := cmd.InOrStdin()
+			// A terminal is a run by hand, not a hook: reading it would wait for EOF.
+			if f, ok := input.(*os.File); ok {
+				if info, statErr := f.Stat(); statErr == nil && info.Mode()&os.ModeCharDevice != 0 {
+					input = nil
+				}
+			}
+			out, err := manager.UpdatesHook(cmd.Context(), id, kind, event, input)
 			if err != nil || out == "" {
 				return err
 			}

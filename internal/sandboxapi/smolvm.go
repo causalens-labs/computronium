@@ -151,7 +151,7 @@ func (l *SmolvmLauncher) smolvm(ctx context.Context, log io.Writer, env []string
 }
 
 // createFromPack runs a machine create from an image's pack under that pack's lock, so its first extraction happens once.
-func (l *SmolvmLauncher) createFromPack(ctx context.Context, imageID string, args ...string) error {
+func (l *SmolvmLauncher) createFromPack(ctx context.Context, imageID string, env []string, args ...string) error {
 	l.packLocksMu.Lock()
 	lock, ok := l.packLocks[imageID]
 	if !ok {
@@ -165,7 +165,7 @@ func (l *SmolvmLauncher) createFromPack(ctx context.Context, imageID string, arg
 	case <-ctx.Done():
 		return fmt.Errorf("wait for pack %s lock: %w", imageID, ctx.Err())
 	}
-	_, err := l.smolvm(ctx, nil, nil, args...)
+	_, err := l.smolvm(ctx, nil, env, args...)
 	return err
 }
 
@@ -411,7 +411,7 @@ func (l *SmolvmLauncher) Build(ctx context.Context, spec ImageSpec, log io.Write
 	}
 	// A throwaway create extracts the pack (~10x its size) now, not in the first command.
 	warm := l.warmMachine(spec.ID)
-	err = errors.Join(l.createFromPack(ctx, spec.ID, "machine", "create", "--name", warm, "--from", l.packFile(spec.ID)), l.remove(ctx, warm))
+	err = errors.Join(l.createFromPack(ctx, spec.ID, nil, "machine", "create", "--name", warm, "--from", l.packFile(spec.ID)), l.remove(ctx, warm))
 	if err != nil {
 		return 0, err
 	}
@@ -486,20 +486,88 @@ func (l *SmolvmLauncher) Boot(ctx context.Context, spec SandboxSpec) error {
 		return err
 	}
 	state, exists := all[machine]
-	credArgs, credEnv := credentialArgs(spec.Credentials)
 	if !exists {
-		create := append([]string{"machine", "create", "--name", machine, "--from", l.packFile(spec.ImageID)}, egressArgs(spec.EgressHosts, l.cfg.NetBackend)...)
-		create = append(append(create, credArgs...), resourceArgs(spec.CPU, spec.MemoryBytes, spec.DiskBytes)...)
-		if err = l.createFromPack(ctx, spec.ImageID, append(append(create, "--"), servicesWorkload...)...); err != nil {
+		credArgs, _ := credentialArgs(spec.Credentials)
+		escArgs, _ := escalationArgs(spec.EscalationCredentials)
+		create := append([]string{"machine", "create", "--name", machine, "--from", l.packFile(spec.ImageID)},
+			egressArgs(escalatedEgress(spec.EgressHosts, spec.EscalationHosts), l.cfg.NetBackend)...)
+		create = append(slices.Concat(create, credArgs, escArgs), resourceArgs(spec.CPU, spec.MemoryBytes, spec.DiskBytes)...)
+		// create stores bindings, not values, so like the base credentials the escalation's get theirs only at start.
+		if err = l.createFromPack(ctx, spec.ImageID, nil, append(append(create, "--"), servicesWorkload...)...); err != nil {
 			return err
 		}
 	}
 	if state == smolvmRunning {
 		return nil
 	}
-	// Credential values reach only start's env, from which the host proxy substitutes them; the guest gets placeholders.
-	_, err = l.smolvm(ctx, nil, credEnv, "machine", "start", "--name", machine)
+	return l.start(ctx, machine, spec)
+}
+
+// start starts a stopped machine. Credential values reach only its env, from which the host proxy substitutes them; the
+// guest gets placeholders.
+func (l *SmolvmLauncher) start(ctx context.Context, machine string, spec SandboxSpec) error {
+	_, credEnv := credentialArgs(spec.Credentials)
+	_, escEnv := escalationArgs(spec.EscalationCredentials)
+	_, err := l.smolvm(ctx, nil, slices.Concat(credEnv, escEnv), "machine", "start", "--name", machine)
 	return err
+}
+
+// Rebind stops the machine, swaps its escalation for spec's (rebindArgs) and starts it again: values live only in a
+// start's env, so a restart is what takes them away.
+func (l *SmolvmLauncher) Rebind(ctx context.Context, spec SandboxSpec) error {
+	machine := l.sandboxMachine(spec.ID)
+	if err := l.Stop(ctx, spec.ID); err != nil {
+		return err
+	}
+	out, err := l.smolvm(ctx, nil, nil, "machine", "status", "--name", machine, "--json")
+	if err != nil {
+		return err
+	}
+	var status struct {
+		Credentials []struct {
+			Name string `json:"name"`
+		} `json:"credentials"`
+	}
+	if err = json.Unmarshal(out, &status); err != nil {
+		return fmt.Errorf("parse smolvm machine status: %w", err)
+	}
+	var bound []string
+	for _, c := range status.Credentials {
+		if strings.HasPrefix(c.Name, "e") {
+			bound = append(bound, c.Name)
+		}
+	}
+	_, escEnv := escalationArgs(spec.EscalationCredentials)
+	for _, args := range rebindArgs(machine, bound, spec) {
+		// credentials add refuses a binding whose var is unset, even on a stopped machine (smolvm 1.37.0); no other call
+		// gets the values.
+		var env []string
+		if args[1] == "credentials" && args[2] == "add" {
+			env = escEnv
+		}
+		if _, err = l.smolvm(ctx, nil, env, args...); err != nil {
+			return err
+		}
+	}
+	return l.start(ctx, machine, spec)
+}
+
+// rebindArgs swap a stopped machine's escalation: they remove its bound escalation credentials, then reset a restricted
+// allow list to spec's, then add spec's escalation credentials, as smolvm refuses removing a host a credential still uses.
+func rebindArgs(machine string, bound []string, spec SandboxSpec) [][]string {
+	var calls [][]string
+	if len(bound) > 0 {
+		calls = append(calls, append([]string{"machine", "credentials", "remove", "--name", machine}, bound...))
+	}
+	if len(spec.EgressHosts) > 0 {
+		calls = append(calls, append([]string{"machine", "update", "--name", machine, "--reset-allow-list"},
+			egressArgs(escalatedEgress(spec.EgressHosts, spec.EscalationHosts), "")...))
+	}
+	args, _ := escalationArgs(spec.EscalationCredentials)
+	for i := 0; i < len(args); i += 2 {
+		calls = append(calls, []string{"machine", "credentials", "add", "--name", machine, args[i], args[i+1]})
+	}
+	return calls
 }
 
 // Exec hands the agent its job and runs it through exec, then copies the logs out.
@@ -511,10 +579,10 @@ func (l *SmolvmLauncher) Exec(ctx context.Context, spec SandboxSpec, job sandbox
 			l.cfg.Logger.WarnContext(ctx, "copy sandbox logs", "sandbox", spec.ID, "error", cerr)
 		}
 	}()
-	if len(spec.Credentials) > 0 {
+	if creds := slices.Concat(spec.Credentials, spec.EscalationCredentials); len(creds) > 0 {
 		// Phases get a clean env, so the agent passes on the placeholders and the CA of smolvm's proxy.
 		job.PassEnv = append(job.PassEnv, credentialCAEnv...)
-		for _, c := range spec.Credentials {
+		for _, c := range creds {
 			job.PassEnv = append(job.PassEnv, c.Env)
 		}
 	}

@@ -29,7 +29,9 @@ templates. A first run that stopped part way resumes: steps an earlier run did a
 logged in as instead. Later runs start everything again and push changed capabilities and templates.
 
 Children run in the order PostgreSQL, satchelfs and sandbox, the server (compc_service). Each is restarted when it crashes
-or fails its liveness probe for 40s, and stopped in reverse on Ctrl-C or SIGTERM. Logs are in <dir>/logs. Delete <dir> to start over.`
+or fails its liveness probe for 40s, and stopped in reverse on Ctrl-C, SIGTERM or a closed terminal (SIGHUP), then
+the sandbox VMs are deleted; a second Ctrl-C or kill -9 leaves them running until the next start. Logs are in <dir>/logs.
+Delete <dir> to start over.`
 
 func main() {
 	var dir string
@@ -47,10 +49,19 @@ func main() {
 				}
 				dir = filepath.Join(home, "computronium")
 			}
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			// A closed terminal (SIGHUP) stops it the same way, deleting the VMs, unless it runs under nohup.
+			sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
+			if !signal.Ignored(syscall.SIGHUP) {
+				sigs = append(sigs, syscall.SIGHUP)
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), sigs...)
 			defer stop()
-			// A second signal kills the default way, cutting the shutdown short.
-			context.AfterFunc(ctx, stop)
+			// A second signal kills the default way, cutting the shutdown short; a closing terminal's second SIGHUP must
+			// not, so SIGHUP is ignored from then on.
+			context.AfterFunc(ctx, func() {
+				signal.Ignore(syscall.SIGHUP)
+				stop()
+			})
 			return run(ctx, dir)
 		},
 	}

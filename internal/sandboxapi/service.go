@@ -114,6 +114,7 @@ type runningCommand struct {
 type commandInput struct {
 	env         map[string]string
 	credentials []Credential
+	escalation  []Credential
 }
 
 // hook is a request a command's or build's end triggers: a POST to url with headers (secrets).
@@ -259,6 +260,11 @@ func (s *Service) dispatchOnce(ctx context.Context) error {
 			s.end(ctx, c.ID, sandboxdb.CommandFailed, nil, "image "+img.State)
 			continue
 		}
+		if cs, ok := decodeSpec(c.Spec); ok && cs.Escalation != nil && !time.Now().Before(cs.Escalation.Until) {
+			// It waited in the queue past its escalation's end: it never runs escalated, and compc's next run is on the base.
+			s.end(ctx, c.ID, sandboxdb.CommandFailed, nil, "escalation ended before the command started")
+			continue
+		}
 		sb, err := s.plan(ctx, img, c)
 		if errors.Is(err, errIdleStopping) {
 			// The sweeper pokes the queue once the stop ends, and the command stays first in line meanwhile.
@@ -310,6 +316,11 @@ type sandboxRun struct {
 	stopped bool
 	keep    *Keep
 	binding []byte
+	// rebind is a reused sandbox bound to another escalation, which it takes before the command runs.
+	rebind bool
+	// escalation is the binding's escalation part, nil without one, which ends at until.
+	escalation []byte
+	until      sql.NullString
 }
 
 // protect is the sandbox that making room for the command must not evict: its reused stopped one.
@@ -325,7 +336,7 @@ var errIdleStopping = errors.New("idle sandbox of the key is stopping")
 
 // plan picks a command's sandbox: its key's idle one when it can serve the command, else retires that and picks a fresh one.
 func (s *Service) plan(ctx context.Context, img gen.Image, c gen.Command) (sandboxRun, error) {
-	fresh := sandboxRun{id: c.ID, reused: false, stopped: false, keep: nil, binding: nil}
+	fresh := sandboxRun{id: c.ID, reused: false, stopped: false, keep: nil, binding: nil, rebind: false, escalation: nil, until: sql.NullString{String: "", Valid: false}}
 	cs, ok := decodeSpec(c.Spec)
 	// run reports an invalid spec.
 	if !ok || cs.Keep == nil {
@@ -335,6 +346,10 @@ func (s *Service) plan(ctx context.Context, img gen.Image, c gen.Command) (sandb
 	in := s.inputs[c.ID]
 	s.mu.Unlock()
 	binding, err := s.binding(cs.EgressHosts, in.credentials, cs.Keep.Fingerprint)
+	if err != nil {
+		return fresh, err
+	}
+	escalation, until, err := s.escalationBinding(cs.Escalation, in.escalation)
 	if err != nil {
 		return fresh, err
 	}
@@ -350,7 +365,11 @@ func (s *Service) plan(ctx context.Context, img gen.Image, c gen.Command) (sandb
 		case fits && sb.State == sandboxdb.SandboxStopping:
 			stopping = true
 		case fits:
-			return sandboxRun{id: sb.ID, reused: true, stopped: sb.State == sandboxdb.SandboxStopped, keep: cs.Keep, binding: binding}, nil
+			// Another escalation rebinds it in place rather than retire it, so its disk survives escalating and ending.
+			return sandboxRun{
+				id: sb.ID, reused: true, stopped: sb.State == sandboxdb.SandboxStopped, keep: cs.Keep, binding: binding,
+				rebind: !hmac.Equal(sb.Escalation, escalation), escalation: escalation, until: until,
+			}, nil
 		case sb.State != sandboxdb.SandboxStopping:
 			if _, err = s.q.RetireIdle(ctx, sb.ID); err != nil {
 				return fresh, fmt.Errorf("retire sandbox %s: %w", sb.ID, err)
@@ -365,7 +384,7 @@ func (s *Service) plan(ctx context.Context, img gen.Image, c gen.Command) (sandb
 	if err != nil {
 		return fresh, fmt.Errorf("new sandbox id: %w", err)
 	}
-	return sandboxRun{id: id.String(), reused: false, stopped: false, keep: cs.Keep, binding: binding}, nil
+	return sandboxRun{id: id.String(), reused: false, stopped: false, keep: cs.Keep, binding: binding, rebind: false, escalation: escalation, until: until}, nil
 }
 
 func decodeSpec(spec string) (commandSpec, bool) {
@@ -375,11 +394,32 @@ func decodeSpec(spec string) (commandSpec, bool) {
 
 // binding is a sandbox's egress, credentials and keep fingerprint, fixed when it boots, as an HMAC under this process's key.
 func (s *Service) binding(egressHosts []string, creds []Credential, fingerprint string) ([]byte, error) {
-	b, err := json.Marshal(struct {
+	return s.mac(struct {
 		EgressHosts []string     `json:"egress_hosts"`
 		Credentials []Credential `json:"credentials"`
 		Fingerprint string       `json:"fingerprint"`
 	}{egressHosts, creds, fingerprint})
+}
+
+// escalationBinding is an escalation's HMAC as binding's, with its end; nil and null without one.
+func (s *Service) escalationBinding(e *Escalation, creds []Credential) ([]byte, sql.NullString, error) {
+	none := sql.NullString{String: "", Valid: false}
+	if e == nil {
+		return nil, none, nil
+	}
+	mac, err := s.mac(struct {
+		Escalation
+		Credentials []Credential `json:"credentials"`
+	}{*e, creds})
+	if err != nil {
+		return nil, none, err
+	}
+	return mac, nullable(sandboxdb.Timestamp(e.Until)), nil
+}
+
+// mac is v's JSON as an HMAC under this process's key.
+func (s *Service) mac(v any) ([]byte, error) {
+	b, err := json.Marshal(v)
 	if err != nil {
 		return nil, fmt.Errorf("encode sandbox binding: %w", err)
 	}
@@ -428,7 +468,7 @@ func (s *Service) startCommand(ctx context.Context, c gen.Command, sb sandboxRun
 		if sb.stopped {
 			from = sandboxdb.SandboxStopped
 		}
-		n, claimErr := q.ClaimIdle(ctx, gen.ClaimIdleParams{Now: now, ID: sb.id, State: from})
+		n, claimErr := q.ClaimIdle(ctx, gen.ClaimIdleParams{Now: now, Escalation: sb.escalation, EscalatedUntil: sb.until, ID: sb.id, State: from})
 		if claimErr != nil {
 			return false, fmt.Errorf("claim sandbox %s: %w", sb.id, claimErr)
 		}
@@ -436,7 +476,10 @@ func (s *Service) startCommand(ctx context.Context, c gen.Command, sb sandboxRun
 			return false, errIdleGone
 		}
 	case sb.keep != nil:
-		if err = q.InsertBusySandbox(ctx, gen.InsertBusySandboxParams{ID: sb.id, Key: sb.keep.Key, Binding: sb.binding, Now: now, ImageID: c.ImageID}); err != nil {
+		err = q.InsertBusySandbox(ctx, gen.InsertBusySandboxParams{
+			ID: sb.id, Key: sb.keep.Key, Binding: sb.binding, Escalation: sb.escalation, EscalatedUntil: sb.until, Now: now, ImageID: c.ImageID,
+		})
+		if err != nil {
 			return false, fmt.Errorf("record sandbox of command %s: %w", c.ID, err)
 		}
 	}
@@ -487,7 +530,19 @@ func (s *Service) run(svcCtx context.Context, img gen.Image, c gen.Command, sb s
 	defer stop()
 	spec := SandboxSpec{
 		ID: sb.id, ImageID: img.ID, CPU: img.Cpu, MemoryBytes: img.MemoryBytes, DiskBytes: img.DiskBytes, LogDir: logDir,
-		EgressHosts: cs.EgressHosts, Credentials: in.credentials,
+		EgressHosts: cs.EgressHosts, Credentials: in.credentials, EscalationHosts: nil, EscalationCredentials: in.escalation,
+	}
+	if cs.Escalation != nil {
+		spec.EscalationHosts = cs.Escalation.EgressHosts
+		// The escalation ends with the command cancelled, so its VM stays kept. Its teardown still runs, with the escalated
+		// credentials and hosts, for up to the teardown timeout past until: accepted, see computronium.md. idle then stops
+		// the VM at once.
+		end := time.AfterFunc(time.Until(cs.Escalation.Until), func() {
+			if err := s.cancelCommand(context.WithoutCancel(svcCtx), c.ID); err != nil {
+				logger.ErrorContext(svcCtx, "cancel command at its escalation's end", "error", err)
+			}
+		})
+		defer end.Stop()
 	}
 	status, err := s.runSandbox(ctx, logger, sb, spec, job, cancel)
 	switch {
@@ -521,10 +576,14 @@ func (s *Service) runSandbox(ctx context.Context, logger *slog.Logger, sb sandbo
 		}
 		s.drop(ctx, logger, sb)
 	}()
-	if !sb.reused || sb.stopped {
-		if err = s.cfg.Launcher.Boot(ctx, spec); err != nil {
-			return status, err
-		}
+	switch {
+	case sb.rebind:
+		err = s.cfg.Launcher.Rebind(ctx, spec)
+	case !sb.reused || sb.stopped:
+		err = s.cfg.Launcher.Boot(ctx, spec)
+	}
+	if err != nil {
+		return status, err
 	}
 	return s.cfg.Launcher.Exec(ctx, spec, job, cancel)
 }
@@ -558,16 +617,17 @@ func (s *Service) idle(ctx context.Context, id string, keep Keep) error {
 		return fmt.Errorf("displace idle sandbox of key: %w", err)
 	}
 	now := time.Now()
-	err = q.IdleSandbox(ctx, gen.IdleSandboxParams{
+	state, err := q.IdleSandbox(ctx, gen.IdleSandboxParams{
 		Now: sandboxdb.Timestamp(now), ExpiresAt: nullable(sandboxdb.Timestamp(now.Add(time.Duration(keep.TTLSeconds) * time.Second))), ID: id,
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("idle sandbox %s: %w", id, err)
 	}
 	if err = tx.Commit(); err != nil {
 		return fmt.Errorf("commit idling sandbox %s: %w", id, err)
 	}
-	if displaced > 0 {
+	// One whose escalation ended goes stopping, not standby: the sweeper stops it now, taking its credentials' values.
+	if displaced > 0 || state == sandboxdb.SandboxStopping {
 		s.sweepSoon()
 	}
 	return nil
@@ -703,7 +763,7 @@ func (s *Service) enqueue(ctx context.Context, id, imageID string, cs commandSpe
 	}
 	// The input is in place before the row exists, so the queue never starts the command without it.
 	s.mu.Lock()
-	s.inputs[id] = commandInput{env: maps.Clone(in.env), credentials: slices.Clone(in.credentials)}
+	s.inputs[id] = commandInput{env: maps.Clone(in.env), credentials: slices.Clone(in.credentials), escalation: slices.Clone(in.escalation)}
 	if onEnd != nil {
 		s.onEnd[id] = hook{url: onEnd.url, headers: maps.Clone(onEnd.headers)}
 	}
@@ -942,10 +1002,14 @@ func (s *Service) endOrphans(ctx context.Context) error {
 }
 
 // removeSandboxes retires idle sandboxes that expired or whose image is no longer ready at their build, and busy ones
-// whose command ended without removing them, stops every stopping one, then removes every retired one and its row.
+// whose command ended without removing them, stops every stopping one and each standby whose escalation ended, then removes every retired one and its row.
 func (s *Service) removeSandboxes(ctx context.Context) error {
-	if _, err := s.q.RetireSandboxes(ctx, nullable(sandboxdb.Timestamp(time.Now()))); err != nil {
+	now := nullable(sandboxdb.Timestamp(time.Now()))
+	if _, err := s.q.RetireSandboxes(ctx, now); err != nil {
 		return fmt.Errorf("retire sandboxes: %w", err)
+	}
+	if _, err := s.q.StopEscalatedStandbys(ctx, now); err != nil {
+		return fmt.Errorf("stop escalated standbys: %w", err)
 	}
 	stopping, err := s.q.StoppingSandboxIDs(ctx)
 	if err != nil {
