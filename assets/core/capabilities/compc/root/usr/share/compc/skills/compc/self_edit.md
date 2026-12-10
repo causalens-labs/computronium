@@ -2,7 +2,8 @@
 
 `compc self` shows what you are: your models with their harnesses, your capabilities, integrations, size, prompt
 files and warnings. It ends with the commands that change each. Every change is a new revision of you. Once approved,
-it applies from your next run on. A run resuming its lane's session keeps that session's system prompt, which changes
+it applies from your next run on, or once its image is built when it changes your image: until then `compc self`
+says `not live yet` and which revision your runs use. A run resuming its lane's session keeps that session's system prompt, which changes
 from its next new session; a new model effort applies to the resumed session, which keeps its conversation.
 
 ## The easy cases
@@ -21,8 +22,9 @@ The commands, the one-line reply and "one request, one proposal" are in
 - While a proposal of yours waits for a developer, a change needing one adds to it. A `compc self` change command you
   may approve alone becomes current at once, and the proposal is carried forward as a new revision: both lines print.
   `compc self push` never splits: what it pushes joins the waiting proposal.
-- A change to your image (capabilities, base image, size) is built after your run ends; new runs use it once built.
-  Nothing wakes this lane when it builds or fails: tell the user it takes effect from a later run. On a later run,
+- A change to your image (harness, capabilities, base image) is built after your run ends; until it is built, new runs
+  keep your previous revision, the rest of the change included. Reverting it before then applies at once. Nothing wakes this lane when it builds or fails: tell the
+  user it takes effect from a later run. On a later run,
   `compc workers get SLUG` shows an `image error:` line for a failed build: fix the cause with `compc self edit`, then
   `compc self push -m TEXT`.
 

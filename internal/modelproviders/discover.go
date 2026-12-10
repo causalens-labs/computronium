@@ -46,7 +46,7 @@ var openAISkip = []string{"embedding", "tts", "whisper", "dall-e", "moderation",
 // webclient. Errors wrap ErrMissingKey, ErrNotSupported, ErrUnauthorized or the provider's HTTP error.
 //
 // Keys: anthropic takes ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or CLAUDE_CODE_OAUTH_TOKEN and ANTHROPIC_BASE_URL; openai
-// CODEX_API_KEY or OPENAI_API_KEY and OPENAI_BASE_URL; google GEMINI_API_KEY; openai-compatible its api_key_env, if set.
+// CODEX_API_KEY or OPENAI_API_KEY and OPENAI_BASE_URL; google GEMINI_API_KEY; openai-compatible its api_key_env, if set, and its headers.
 func Discover(ctx context.Context, client *http.Client, p Provider, env map[string]string) ([]ModelClass, error) {
 	if err := p.Validate(); err != nil {
 		return nil, err
@@ -64,12 +64,12 @@ func Discover(ctx context.Context, client *http.Client, p Provider, env map[stri
 		case key == "":
 			return nil, fmt.Errorf("discover openai models: %w: CODEX_API_KEY or OPENAI_API_KEY", ErrMissingKey)
 		}
-		classes, err = discoverOpenAI(ctx, client, cmp.Or(env["OPENAI_BASE_URL"], openAIURL), key, true)
+		classes, err = discoverOpenAI(ctx, client, cmp.Or(env["OPENAI_BASE_URL"], openAIURL), key, true, nil)
 	case TypeGoogle:
 		classes, err = discoverGoogle(ctx, client, env["GEMINI_API_KEY"])
 	case TypeOpenAICompatible:
 		extra, _ := p.compatible() //nolint:errcheck // Validate checked it.
-		classes, err = discoverOpenAI(ctx, client, extra.BaseURL, env[extra.APIKeyEnv], false)
+		classes, err = discoverOpenAI(ctx, client, extra.BaseURL, env[extra.APIKeyEnv], false, resolveHeaders(extra.Headers, env))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("discover %s models: %w", p.Type, err)
@@ -148,10 +148,13 @@ func anthropicEfforts(capability map[string]json.RawMessage) []string {
 
 // discoverOpenAI lists GET {base}/models, which says nothing of reasoning, so its classes take no parameters. OpenAI's own
 // listing drops the models that are not chat models; a compatible server lists what it serves, with or without a key.
-func discoverOpenAI(ctx context.Context, client *http.Client, base, key string, openAI bool) ([]ModelClass, error) {
+func discoverOpenAI(ctx context.Context, client *http.Client, base, key string, openAI bool, extra map[string]string) ([]ModelClass, error) {
 	header := http.Header{}
 	if key != "" {
 		header.Set("Authorization", "Bearer "+key)
+	}
+	for name, value := range extra {
+		header.Set(name, value)
 	}
 	var list struct {
 		Data []struct {
@@ -169,6 +172,21 @@ func discoverOpenAI(ctx context.Context, client *http.Client, base, key string, 
 		classes = append(classes, ModelClass{ID: m.ID, Parameters: []Parameter{}, Kind: KindLLM})
 	}
 	return classes, nil
+}
+
+// resolveHeaders is an openai-compatible provider's headers with each "$NAME" value read from env, as pi reads them, one
+// naming a missing key left out.
+func resolveHeaders(headers map[string]string, env map[string]string) map[string]string {
+	resolved := make(map[string]string, len(headers))
+	for name, value := range headers {
+		if key, ok := strings.CutPrefix(value, "$"); ok {
+			value = env[key]
+		}
+		if value != "" {
+			resolved[name] = value
+		}
+	}
+	return resolved
 }
 
 // discoverGoogle pages through the Gemini API's models that generate content, one that thinks taking pi's thinking levels,
@@ -253,6 +271,10 @@ func get(ctx context.Context, client *http.Client, rawURL string, header http.He
 	}
 	if response.StatusCode != http.StatusOK {
 		message := strings.Join(strings.Fields(string(body)), " ")
+		if strings.HasPrefix(message, "<") {
+			// An HTML error page, e.g. Google's 404, says nothing its status does not.
+			message = "an HTML page"
+		}
 		if len(message) > 300 {
 			message = strings.ToValidUTF8(message[:300], "") + "..."
 		}

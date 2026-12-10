@@ -75,8 +75,8 @@ One proposal, in self_edit.md's order:
 4. `compc reminders create SLUG --cron '...' --timezone TZ --lane LANE --text '...'` for each reminder, LANE as in
    "Where things live", its text saying exactly what to do and where the result goes.
 
-Report one line per change, as self_edit.md says: revision N current, or proposed and waiting for a developer to
-approve it, for each change the revision holds (the job section waits with a model or capability in the same proposal);
+Report one line per change, as self_edit.md says: the revision's link compc printed, `[revision N](URL)`, current,
+or proposed and waiting for a developer to approve it, for each change the revision holds (the job section waits with a model or capability in the same proposal);
 memory entries and reminders as added. Then one sentence each, only where it applies: the new prompt
 reaches each lane from its next new session; new capabilities build after this run and reach runs the user starts once
 built; a missing service waits for the user to create its integration as you described, then for you to `compc self

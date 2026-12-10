@@ -203,7 +203,7 @@ effort of this and later turns, else the session's applies. Only one run holds a
 "params", "harness"}}, a Computronium worker's models.json), run on --harness or, when it is empty, the model's harness, else the
 provider's native one (anthropic claude, openai codex, google and openai-compatible pi). The harness gets the model id (provider/id for pi and opencode), its effort
 param as --effort (--effort is then refused) and, for an openai-compatible provider on pi or opencode, a provider "custom"
-registered per session, its key read from the env key the provider's api_key_env names. No key is checked: the env configures
+registered per session, its key read from the env key the provider's api_key_env names and its headers' $NAME values likewise. No key is checked: the env configures
 the harness's auth (compc secrets exec --granted adds a worker's), and a missing key fails the turn with the harness's auth
 error. For codex, OPENAI_BASE_URL becomes its openai_base_url config. A "kind": "decision" model of FILE never runs as
 --model: it is called by its key, e.g. by the rejection check. The session keeps the env and provider (model_config, its dir's model.json), so its later turns run as it started, except the effort: a resumed run takes the run's. Without --models,

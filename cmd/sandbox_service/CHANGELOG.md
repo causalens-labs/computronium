@@ -1,5 +1,11 @@
 # sandbox_service changelog
 
+## 2026.12.10
+
+### Changed
+
+- No user-visible changes; released with Computronium 2026.12.10.
+
 ## 2026.12.09
 
 ### Added

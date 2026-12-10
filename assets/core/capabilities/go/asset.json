@@ -1,0 +1,1 @@
+{"name": "Go", "description": "Go toolchain, pinned and sha256-checked, in /usr/local/go; newer releases a go.mod asks for and GOTOOLCHAIN=go1.N.P are fetched by go itself", "version": "1.27.5"}

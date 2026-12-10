@@ -1,5 +1,29 @@
 # computronium changelog
 
+## 2026.12.10
+
+### Highlights
+
+- **Images and files, right in the conversation.** Workers can show the images they make inline in their messages and
+  link any file they create. One click opens it in the file viewer, now with a full-screen mode.
+- **Always know where a worker stands.** Live pills next to a worker's name show when its image is building, has
+  failed or needs a build, and which revisions wait for you, each a click from where to act. A failed build links
+  straight to its log.
+- **Open models on Vertex AI.** Run DeepSeek, Qwen, GLM, Kimi and other Model Garden models through Google Vertex AI,
+  with a guided setup. Any model provider or gateway can now get your own custom headers too.
+
+### Also new
+
+- Start typing anywhere on a chat page and it goes into the message box.
+- Links show where they lead: external links carry their host, and `compc` prints clickable links to threads, workers
+  and revisions.
+- A zoomable Home graph with capability chips on every worker.
+- New `go` capability with a pinned Go toolchain.
+
+### Upgrading
+
+Database migrations run on start. Open browser tabs switch to the new version by themselves.
+
 ## 2026.12.09
 
 ### Highlights

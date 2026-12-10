@@ -1,5 +1,11 @@
 # satchelfs_service changelog
 
+## 2026.12.10
+
+### Changed
+
+- The default `max_buckets` is 10000 (was 100); migration 00002 moves bucket groups still on the old default.
+
 ## 2026.12.09
 
 ### Changed

@@ -17,7 +17,7 @@ import (
 // Limits are a group's limits; the bucket_ ones apply to each bucket in it.
 type Limits struct {
 	MaxBytes              int64    `json:"max_bytes" required:"false" minimum:"1" default:"10737418240" doc:"Bytes of the whole group, versions included"`
-	MaxBuckets            int32    `json:"max_buckets" required:"false" minimum:"1" default:"100"`
+	MaxBuckets            int32    `json:"max_buckets" required:"false" minimum:"1" default:"10000"`
 	BucketMaxLatestBytes  int64    `json:"bucket_max_latest_bytes" required:"false" minimum:"1" default:"1073741824" doc:"Bytes of latest files per bucket"`
 	BucketMaxVersionBytes int64    `json:"bucket_max_version_bytes" required:"false" minimum:"0" default:"2147483648" doc:"Bytes of version storage per bucket"`
 	BucketMaxFiles        int32    `json:"bucket_max_files" required:"false" minimum:"1" default:"100000" doc:"Files and directories per bucket"`

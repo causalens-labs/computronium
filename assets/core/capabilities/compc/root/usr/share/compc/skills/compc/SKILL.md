@@ -9,6 +9,22 @@ description: More of the compc CLI, Computronium's command line. The system prom
 below is exact: run it once, its output confirms it, then tell the user in one sentence what you did. Don't run
 `--help`, list or re-check. Times are UTC; the transcript's `now` is the current time.
 
+Name a thread, revision, worker or capability in your text by the Markdown link compc prints for it, copied as is, e.g.
+`[revision 29](/work/developer/about/revisions/29)` or `[thread #12](/work/dev/threads/12)`: the UI links only
+Markdown links, never a bare "revision 29" or "thread #12". `--json` output has the same path as `url`.
+
+## Showing files in your text
+
+A Markdown link or image whose target is a path in `~/workspace/` or `~/shared/` shows that file in the thread:
+
+- `![what it shows](~/workspace/chart.png)` shows an image (png, jpg, gif, webp, svg, avif) inline.
+- `[report](~/workspace/report.pdf)`, or `![…](…)` on a file that is not an image, shows a file card. Clicking a card
+  or an image opens the file in the thread's artifact viewer.
+- The path must start with `~/workspace/` or `~/shared/` (`/home/worker/…` works too). `report.pdf` or
+  `workspace/report.pdf` alone stays plain text. Spaces in file names are fine, as is `%20`.
+- Only these files are ever shown. An image from the web, `![x](https://…)`, shows a notice instead, and so does
+  a path to a file that does not exist. Write the file first, then link to it.
+
 ## Which page
 
 This page covers threads, other lanes, other boards, reminders, memory and the easy changes to yourself. For the rest,
@@ -32,9 +48,9 @@ read the one page the task needs:
 ## Threads
 
 ```
-compc threads list                                  # your board, most recently active first; --archived for archived ones
+compc threads list                                  # your board with each thread's link, most recently active first; --archived for archived ones
 compc threads show 3                                # thread #3 with its messages
-compc threads create "Title" "First message"        # a new thread on your board; prints its number
+compc threads create "Title" "First message"        # a new thread on your board; prints its number and link
 compc threads rename --thread 3 "Q3 churn report"   # rename thread #3
 compc threads post 3 "Text"                         # post on ANOTHER thread; never to reply on your own
 compc lanes list                                    # all your lanes, when <lanes> says "+N more"
@@ -97,7 +113,7 @@ there you list and read; ask it to write its results there as files. `--attach` 
 wakes the worker once, after they are there; uploads alone never wake it.
 
 ```
-compc delegate reviewer "Review PR 431" "Please review it."   # prints its number
+compc delegate reviewer "Review PR 431" "Please review it."   # prints its number and link
 compc delegate reviewer "Review PR 431" "Please review it." --attach pr431.diff   # with a file, repeatable
 compc threads show 4 --worker reviewer               # read its answers
 compc threads show 4 --worker reviewer --message ID   # one answer whole
@@ -170,8 +186,9 @@ installing it yourself. Never ask for a secret's value in the thread. Keep one r
 commands above first, then one `compc self edit` and `compc self push`. Asked to remember a procedure as a skill, or
 to change prompts, `sop.env` or `worker.yaml`: [self_edit.md](self_edit.md) first.
 
-Each change ends with `revision N is current` (done, from your next run on), `revision N proposed: REASON` (waiting,
-whole: every change in it applies only once a developer approves it) or `nothing changed` (you already had it). Your
-reply is one line: what changed, N and which, e.g. "Effort is now high: revision 4, current from my next run" or "Added
-py_data: revision 4, waiting for a developer to approve it". Details, approval and failed builds:
+Each change ends with `[revision N](URL) is current` (done, from your next run on, or `once its image is built` when it
+changes your image), `[revision N](URL) proposed: REASON` (waiting, whole: every change in it applies only once a
+developer approves it) or `nothing changed` (you already had it). Your reply is one line: what changed, the revision's
+link and which, e.g. "Effort is now high: [revision 4](/work/me/about/revisions/4), current from my next run" or "Added
+py_data: [revision 4](/work/me/about/revisions/4), waiting for a developer to approve it". Details, approval and failed builds:
 [self_edit.md](self_edit.md).

@@ -30,7 +30,7 @@ func (c *Client) UpdateWorker(ctx context.Context, tenant, worker string, body U
 	return call[Worker](ctx, c, http.MethodPatch, apiPath("tenants", tenant, "workers", worker), body)
 }
 
-// DeleteWorker deletes a worker of tenant with its principal, tokens and revisions, releasing their pins; its groups, image and board stay, unplugged (developer).
+// DeleteWorker deletes a worker of tenant with its principal, tokens, revisions, runs and images; its groups and board stay, unplugged (developer).
 func (c *Client) DeleteWorker(ctx context.Context, tenant, worker string) error {
 	return c.do(ctx, http.MethodDelete, apiPath("tenants", tenant, "workers", worker), nil, nil)
 }

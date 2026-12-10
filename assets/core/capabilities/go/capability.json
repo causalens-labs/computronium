@@ -1,0 +1,17 @@
+{
+  "egress_hosts": [
+    "proxy.golang.org",
+    "sum.golang.org"
+  ],
+  "build_egress_hosts": [
+    "dl.google.com"
+  ],
+  "contexts": [
+    {
+      "slug": "go",
+      "category": "tools",
+      "description": "Write, build and test Go code",
+      "injection": "Use Go for this task: go and gofmt are on PATH (`go version` shows the release). Work in ~/src or /tmp; `go install` puts binaries in ~/go/bin, not on PATH. Go picks its toolchain per module (GOTOOLCHAIN=auto): when a go.mod's `go 1.N.P` or `toolchain go1.N.P` line asks for a newer release, go downloads and runs it, so pin a project's minimum Go there (`go get go@1.N.P`), not with mise. `GOTOOLCHAIN=go1.N.P` (env or `go env -w`) runs exactly that release, an older one too."
+    }
+  ]
+}

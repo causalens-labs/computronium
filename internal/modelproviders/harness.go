@@ -30,7 +30,9 @@ type CustomProvider struct {
 	APIKey  string `json:"api_key"`
 	// Compat is pi's compat object, from the provider's extra.
 	Compat json.RawMessage `json:"compat,omitempty"`
-	Models []CustomModel   `json:"models"`
+	// Headers are the extra's, a value a literal or a $NAME env reference.
+	Headers map[string]string `json:"headers,omitempty"`
+	Models  []CustomModel     `json:"models"`
 }
 
 // CustomModel is a CustomProvider's model; harness fills the limits it leaves out with pi's defaults. It reasons when the
@@ -65,7 +67,7 @@ func ForHarness(harness string, m Model) (Invocation, error) {
 	extra, _ := m.ModelProvider.compatible() //nolint:errcheck // Validate checked it.
 	invocation.Model = CustomProviderName + "/" + m.ID
 	invocation.Provider = &CustomProvider{
-		Name: CustomProviderName, BaseURL: extra.BaseURL, API: "openai-completions", APIKey: "$" + extra.APIKeyEnv, Compat: extra.Compat,
+		Name: CustomProviderName, BaseURL: extra.BaseURL, API: "openai-completions", APIKey: "$" + extra.APIKeyEnv, Compat: extra.Compat, Headers: extra.Headers,
 		Models: []CustomModel{{ID: m.ID, ContextWindow: extra.ContextWindow, MaxTokens: extra.MaxTokens}},
 	}
 	if harness == HarnessPi {

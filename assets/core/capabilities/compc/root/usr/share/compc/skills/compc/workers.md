@@ -39,10 +39,9 @@ compc workers get triage     # groups ready, image unbuilt -> queued -> building
 - A failed build is not retried by itself. `compc workers rebuild-image triage` (Rebuild image on the About page; a
   human member who may use the worker or a developer may run it, a member worker may not) builds again from the
   current revision with the same inputs, e.g. after a fix outside the revision, a moved base image tag, a Computronium
-  deploy. Running lane runs keep their image, and new ones
-  start on the last built image until the new one is built. Moving or deleting a tag the image's refs name, or a
-  Computronium deploy that changes the runtime, marks it out of date; `compc workers get triage` shows why, and only a
-  rebuild clears it.
+  deploy. Running lane runs keep their image, and new ones start on the last built image, with the revision it was
+  built for, until the new one is built. Moving or deleting a tag the image's refs name, or a Computronium deploy
+  that changes the runtime, marks it out of date; `compc workers get triage` shows why, and only a rebuild clears it.
 - `compc workers clone triage --slug triage2` (the About page's Clone worker) copies a worker's current revision
   (same pins), flags and memory, not its threads or lanes. The clone builds its own image.
 

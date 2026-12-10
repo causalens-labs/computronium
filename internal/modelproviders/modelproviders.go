@@ -60,6 +60,10 @@ type CompatibleExtra struct {
 	APIKeyEnv string `json:"api_key_env,omitempty"`
 	// Compat is pi's openai-completions compat object (its docs/models.md), passed through to pi and partly to opencode.
 	Compat json.RawMessage `json:"compat,omitempty"`
+	// Headers are sent by pi, opencode and discovery (not decision calls), a "$NAME" value read from env key NAME, e.g. Vertex
+	// AI's x-goog-api-key. Any other
+	// value is a literal without $ or a leading !, which pi would interpolate or run.
+	Headers map[string]string `json:"headers,omitempty"`
 	// ContextWindow and MaxTokens are its models' limits in tokens, pi's defaults when 0.
 	ContextWindow int64 `json:"context_window,omitempty"`
 	MaxTokens     int64 `json:"max_tokens,omitempty"`
@@ -100,6 +104,8 @@ func (m Model) IsDecision() bool { return m.Kind == KindDecision }
 var (
 	envKey    = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`)
 	paramName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	// headerName is an HTTP header name's token characters.
+	headerName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$")
 	// providerRef is compc's platform:slug or tenant:slug.
 	providerRef = regexp.MustCompile(`^(?:platform|tenant):[a-z0-9][a-z0-9_-]{0,63}$`)
 )
@@ -143,6 +149,18 @@ func (p Provider) compatible() (CompatibleExtra, error) {
 		var compat map[string]json.RawMessage
 		if err := json.Unmarshal(extra.Compat, &compat); err != nil || compat == nil {
 			return extra, errors.New("openai-compatible extra compat must be an object")
+		}
+	}
+	for name, value := range extra.Headers {
+		if !headerName.MatchString(name) {
+			return extra, fmt.Errorf("openai-compatible extra header %q is not a header name", name)
+		}
+		if strings.ContainsFunc(value, unicode.IsControl) {
+			return extra, fmt.Errorf("openai-compatible extra header %s value has a control character", name)
+		}
+		env, isRef := strings.CutPrefix(value, "$")
+		if isRef && !envKey.MatchString(env) || !isRef && (strings.Contains(value, "$") || strings.HasPrefix(value, "!")) {
+			return extra, fmt.Errorf("openai-compatible extra header %s value %q must be $NAME with NAME matching %s, or a literal without $ and not starting with ! (pi runs those)", name, value, envKey)
 		}
 	}
 	if extra.ContextWindow < 0 || extra.MaxTokens < 0 {
@@ -261,7 +279,7 @@ func number(value any) (float64, bool) {
 }
 
 // credentialKeys is the env keys each harness reads a provider's credential from, any one enough; openai-compatible's is the
-// extra's api_key_env. A missing pair is one the harness cannot run.
+// extra's api_key_env, and CheckSecrets wants its headers' keys too. A missing pair is one the harness cannot run.
 var credentialKeys = map[string]map[string][]string{
 	TypeAnthropic: {
 		HarnessClaude: {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"},
@@ -308,7 +326,16 @@ func CheckSecrets(p Provider, harness string, keys []string) []string {
 	}
 	if p.Type == TypeOpenAICompatible {
 		extra, _ := p.compatible() //nolint:errcheck // Validate checked it.
-		want = []string{extra.APIKeyEnv}
+		var warnings []string
+		for _, name := range slices.Sorted(maps.Keys(extra.Headers)) {
+			if key, ok := strings.CutPrefix(extra.Headers[name], "$"); ok && !slices.Contains(keys, key) {
+				warnings = append(warnings, fmt.Sprintf("%s reads header %s from %s, which the secret lacks", harness, name, key))
+			}
+		}
+		if !slices.Contains(keys, extra.APIKeyEnv) {
+			warnings = append(warnings, fmt.Sprintf("%s reads its %s credential from %s, which the secret has none of", harness, p.Type, extra.APIKeyEnv))
+		}
+		return warnings
 	}
 	if harness == HarnessClaude && (slices.Contains(keys, "CLAUDE_CODE_USE_BEDROCK") || slices.Contains(keys, "CLAUDE_CODE_USE_VERTEX")) {
 		return nil

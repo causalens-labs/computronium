@@ -209,7 +209,7 @@ const (
 // writePiProvider writes the extension pi loads with -e to register the session's provider, translated to pi's camel case.
 // Unlike models.json, registerProvider neither defaults a model's fields nor gives it the provider's compat, so both are filled
 // here with models.json's defaults. A model reasons when the turn has an effort, off included, which a qwen chat template
-// sends as enable_thinking. apiKey keeps pi's $NAME interpolation, read from the env per request.
+// sends as enable_thinking. apiKey and headers keep pi's $NAME interpolation, read from the env per request.
 func (m Manager) writePiProvider(session Session) error {
 	provider := session.provider()
 	type model struct {
@@ -223,12 +223,13 @@ func (m Manager) writePiProvider(session Session) error {
 		Compat        json.RawMessage `json:"compat,omitempty"`
 	}
 	config := struct {
-		BaseURL string          `json:"baseUrl"`
-		API     string          `json:"api"`
-		APIKey  string          `json:"apiKey"`
-		Compat  json.RawMessage `json:"compat,omitempty"`
-		Models  []model         `json:"models"`
-	}{BaseURL: provider.BaseURL, API: provider.API, APIKey: provider.APIKey, Compat: provider.Compat, Models: nil}
+		BaseURL string            `json:"baseUrl"`
+		API     string            `json:"api"`
+		APIKey  string            `json:"apiKey"`
+		Compat  json.RawMessage   `json:"compat,omitempty"`
+		Headers map[string]string `json:"headers,omitempty"`
+		Models  []model           `json:"models"`
+	}{BaseURL: provider.BaseURL, API: provider.API, APIKey: provider.APIKey, Compat: provider.Compat, Headers: provider.Headers, Models: nil}
 	for _, pm := range provider.Models {
 		config.Models = append(config.Models, model{
 			ID: pm.ID, Name: pm.ID, Reasoning: session.Effort != "", Input: []string{"text"},
@@ -250,12 +251,22 @@ func (m Manager) writePiProvider(session Session) error {
 }
 
 // opencodeProviders is the session's provider as opencode's providers config, with pi's default limits. Its $NAME api key
-// becomes opencode's {env:NAME}, and with an effort the model reasons, taking the effort as its one variant.
+// and header values become opencode's {env:NAME}, and with an effort the model reasons, taking the effort as its one variant.
 func opencodeProviders(session Session) map[string]any {
 	provider := session.provider()
-	settings := map[string]string{"baseURL": provider.BaseURL}
+	settings := map[string]any{"baseURL": provider.BaseURL}
 	if name, ok := strings.CutPrefix(provider.APIKey, "$"); ok {
-		settings["apiKey"] = "{env:" + name + "}"
+		settings["apiKey"] = opencodeEnv(name)
+	}
+	if len(provider.Headers) > 0 {
+		headers := map[string]string{}
+		for header, value := range provider.Headers {
+			if name, ok := strings.CutPrefix(value, "$"); ok {
+				value = opencodeEnv(name)
+			}
+			headers[header] = value
+		}
+		settings["headers"] = headers
 	}
 	var compat struct {
 		ThinkingFormat          string `json:"thinkingFormat"`
@@ -279,6 +290,9 @@ func opencodeProviders(session Session) map[string]any {
 		"name": provider.Name, "package": "@opencode/ai/providers/openai-compatible", "settings": settings, "models": models,
 	}}
 }
+
+// opencodeEnv is opencode's reference to env var name.
+func opencodeEnv(name string) string { return "{env:" + name + "}" }
 
 // opencodeVariant spells an effort as pi's openai-completions does: off sends no reasoning_effort, and a qwen chat template
 // switches thinking by enable_thinking instead.

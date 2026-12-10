@@ -24,8 +24,9 @@ compc models providers delete gemini                                  # with its
 
 `--set KEY=-` (stdin) or `KEY=@FILE` and `--public KEY=VALUE` (e.g. a base URL) fill its secret, a credential with
 `--host`, else env ([integrations.md](integrations.md#secrets)). `--extra JSON` sets the whole extra, e.g.
-`{"base_url": "...", "api_key_env": "...", "compat": {...}, "context_window": N, "max_tokens": N}` with pi's compat
-object for a server it needs it for, and the model's limits (default pi's 128000 and 16384). `--capability REF@TAG`
+`{"base_url": "...", "api_key_env": "...", "compat": {...}, "headers": {...}, "context_window": N, "max_tokens": N}` with
+pi's compat object for a server it needs it for, headers sent on every request (a `"$NAME"` value reads the secret's key
+NAME, e.g. Vertex AI's `{"x-goog-api-key": "$VERTEX_API_KEY"}`), and the model's limits (default pi's 128000 and 16384). `--capability REF@TAG`
 (repeatable) names a capability a worker picking one of its models gets added, e.g. a gateway's hosts and CA.
 
 | type | keys it reads | native harness |
@@ -33,7 +34,7 @@ object for a server it needs it for, and the model's limits (default pi's 128000
 | anthropic | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`; public `ANTHROPIC_BASE_URL` for a gateway | claude |
 | openai | `CODEX_API_KEY` (codex) or `OPENAI_API_KEY` (pi, opencode); public `OPENAI_BASE_URL` | codex |
 | google | `GEMINI_API_KEY` | pi |
-| openai-compatible | the extra's `api_key_env`, default `OPENAI_API_KEY` | pi |
+| openai-compatible | the extra's `api_key_env`, default `OPENAI_API_KEY`, plus any `$NAME` its headers name | pi |
 
 Create and edit print warnings when the secret's set keys lack what the native harness reads, or carry two credentials
 it picks between silently. They are advice: the provider is saved anyway.
@@ -159,7 +160,7 @@ An openai provider, for codex:
 - API key: platform.openai.com/api-keys, in the project that should pay.
 
 pi and opencode read the provider's key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, an openai-compatible
-one's `api_key_env`). A Gemini key comes from https://aistudio.google.com/apikey, on a billed project for real work.
+one's `api_key_env` and header keys). A Gemini key comes from https://aistudio.google.com/apikey, on a billed project for real work.
 
 A worker whose model fails to authenticate: `compc secrets exec --granted -- claude -p 'Reply with OK'` (or `codex
 exec`) prints OK or the auth error. It cannot fix the key: tell the user what to provide, from this page, and that a

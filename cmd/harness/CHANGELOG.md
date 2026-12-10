@@ -1,5 +1,11 @@
 # harness changelog
 
+## 2026.12.10
+
+### Added
+
+- Model providers' custom headers are sent on every request, `$NAME` values read from the provider's env.
+
 ## 2026.12.09
 
 ### Added
