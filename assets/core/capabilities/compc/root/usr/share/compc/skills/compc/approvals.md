@@ -20,7 +20,7 @@ compc approvals verify ID                                 # checks the signature
 ## Waiting for the decision
 
 After asking, tell the user what you asked and end your run. Do not poll or sleep. The decision is a message that
-wakes this lane. On waking, run `compc approvals verify ID` before acting, and act only on exit 0. Follow the comment.
+wakes this thread. On waking, run `compc approvals verify ID` before acting, and act only on exit 0. Follow the comment.
 
 ## Escalation profiles
 
@@ -31,11 +31,12 @@ then. Profiles never change: one is added or removed whole, under `escalation_pr
 one, propose it like any config change (`compc self edit`, then `compc self push -m TEXT`); a developer must approve it, as
 you cannot approve a privilege change yourself.
 
-Once approved, the escalation starts on this lane's next run: the VM restarts with the profile's secrets and hosts,
-keeping its disk, until the approval expires. It applies to this lane only; other lanes and threads keep the base. Your
+Once approved, the escalation starts on this thread's next run: the VM restarts with the profile's secrets and hosts,
+keeping its disk, until the approval expires. It applies to this thread only; other threads keep the base. Your
 `<vm>` block then shows `escalated: profile SLUG until TIME (approval ID)`. Credential secrets work as your base ones,
-as placeholders swapped on HTTPS to their hosts; read env secrets with `compc secrets exec BUNDLE -- CMD`
-(`compc integrations get SLUG` names the bundles). The decision wakes this lane, so its next run is the escalated one.
+as placeholders swapped on HTTPS to their hosts, ssh_key ones sign through the run's `SSH_AUTH_SOCK` (`ssh-add -l` lists
+them); read env secrets with `compc secrets exec BUNDLE -- CMD`
+(`compc integrations get SLUG` names the bundles). The decision wakes this thread, so its next run is the escalated one.
 
 Only secrets and hosts arrive. The profile's integrations bring no capabilities or tools. A tool you need, like
 `gcloud` or `gh`, must already be in your base config: add its capability first

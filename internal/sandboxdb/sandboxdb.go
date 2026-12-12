@@ -9,11 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"time"
 
 	"github.com/pressly/goose/v3"
 	// Registers the "sqlite" database/sql driver.
 	_ "modernc.org/sqlite"
+
+	"github.com/causalens-labs/computronium/internal/migrationlog"
 )
 
 // Files holds the migrations.
@@ -53,20 +56,20 @@ const (
 // One connection: the service is the only user, so writes serialize without busy retries.
 const pragmas = "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)"
 
-// Open opens and migrates the database at path.
-func Open(ctx context.Context, path string) (*sql.DB, error) {
+// Open opens and migrates the database at path, logging each applied migration to logger unless it is nil.
+func Open(ctx context.Context, path string, logger *slog.Logger) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", path+"?"+pragmas)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}
 	db.SetMaxOpenConns(1)
-	if err := migrate(ctx, db); err != nil {
+	if err := migrate(ctx, db, logger); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
 	return db, nil
 }
 
-func migrate(ctx context.Context, db *sql.DB) error {
+func migrate(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 	migrations, err := fs.Sub(Files, "migrations")
 	if err != nil {
 		return fmt.Errorf("migrations fs: %w", err)
@@ -75,7 +78,9 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("goose provider: %w", err)
 	}
-	if _, err := provider.Up(ctx); err != nil {
+	results, err := provider.Up(ctx)
+	migrationlog.Log(ctx, logger, results, err)
+	if err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	return nil

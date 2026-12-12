@@ -70,6 +70,7 @@ type supervisor struct {
 func (s *supervisor) start(ctx context.Context, c child) error {
 	log := filepath.Join(s.logs, c.name+".log")
 	begin(label(c.name), "starting on %s", c.addr)
+	offset := logSize(log)
 	p := &proc{child: c, mu: sync.Mutex{}, cmd: nil, ready: false, alive: false, lastExit: nil, exited: make(chan struct{}), stopping: false}
 	if err := s.spawn(p); err != nil {
 		return finish("", err, log)
@@ -98,6 +99,9 @@ func (s *supervisor) start(ctx context.Context, c child) error {
 		}
 	}
 	say("ready")
+	for _, line := range migrationLines(appliedMigrations(log, offset)) {
+		say("%s", line)
+	}
 	go s.watch(ctx, p)
 	return nil
 }

@@ -1605,7 +1605,7 @@ def parser() -> argparse.ArgumentParser:
     f.add_argument("name", help="the analysis name, a directory under ROOT")
     f.add_argument("slugs", nargs="+", metavar="SLUG", help="workers to fetch")
     f.add_argument("--since", help="only lanes active since: 7d, 12h or an ISO date/time")
-    f.add_argument("--lanes", action="append", metavar="GLOB", help="only lanes whose routing key matches; repeatable")
+    f.add_argument("--lanes", action="append", metavar="GLOB", help="only lanes whose thread key (thread_N or a background thread's key) matches; repeatable")
     f.add_argument("--max-lanes", type=int, default=0, help="at most N most recently active lanes per worker")
     f.add_argument("--parallel", type=int, default=4, help="lanes fetched at once (default 4)")
     f.add_argument("--compc", default="compc", help=argparse.SUPPRESS)

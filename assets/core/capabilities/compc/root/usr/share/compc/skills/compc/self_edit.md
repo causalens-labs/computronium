@@ -97,7 +97,7 @@ The files, cheapest change first:
     `keep_seconds` ([vm.md](vm.md#kept-vms)).
   - `timeout`: seconds a run may take.
   - `reminders`: synced when the revision becomes current ([SKILL.md](SKILL.md#reminders)).
-  - `connectors`: subscribe you to inbound connectors your integrations own, routing their events to your lanes
+  - `connectors`: subscribe you to inbound connectors your integrations own, routing their events to your threads
     ([connectors.md](connectors.md)).
 
 Anything else in the directory is not pushed.
@@ -144,10 +144,10 @@ whose lane names a key since removed runs the default and warns in its log.
 
 ```
 compc threads show 4                                   # its lane_env: line
-compc lanes get thread_4                               # the same, on the lane
-compc threads create "Review" "Please review PR 431." --env PERSONA=reviewer
-compc threads set-env 4 PERSONA=reviewer               # replaces the thread's and its lane's; no KEY=VALUE clears it
-compc lanes set daily --env PERSONA=reviewer           # a lane without a thread; --env '' clears it
+compc lanes get thread_4                               # the same, by its key
+compc delegate self "Review" "Please review PR 431." --env PERSONA=reviewer
+compc threads set-env 4 PERSONA=reviewer               # replaces the thread's; no KEY=VALUE clears it
+compc lanes set pr_app_472 --env PERSONA=reviewer      # the same by key, e.g. a background thread; --env '' clears it
 ```
 
 A change applies from the lane's next run.

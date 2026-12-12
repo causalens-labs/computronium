@@ -39,10 +39,10 @@ Then the first question.
 
 ## Where things live
 
-- Each thread is its own lane with its own `~/workspace`, which no other lane sees. Files every conversation needs
+- Each thread has its own `~/workspace`, which no other thread sees. Files every conversation needs
   (logs, trackers, notes) go in `~/shared`, with a memory entry pointing to them.
-- A reminder fires on one lane, by default this setup thread. For one long thread, `--lane thread_N`, N that thread.
-  For a thread per day, `--lane thread_new`: each fire starts a new thread, which the user answers in.
+- A reminder fires on one thread, by default this setup thread. For one long thread, `--thread thread_N`, N that
+  thread. For a thread per day, `--thread thread_new`: each fire starts a new thread, which the user answers in.
 
 ## Propose
 
@@ -58,7 +58,7 @@ One message, in plain words, with a section only where something changes:
   thread.
 - **Memory**: one fact per entry, for facts that change or point somewhere (contacts, channels, folders, files). The
   standing job goes in the prompt, not in memory.
-- **Reminders**: each with its schedule, timezone, lane and what you do when it fires.
+- **Reminders**: each with its schedule, timezone, thread and what you do when it fires.
 
 End by asking whether to apply it. Change what they ask and propose again. Apply only on a clear yes.
 
@@ -72,12 +72,12 @@ One proposal, in self_edit.md's order:
    default system prompt includes (`PERSONA` from `sop.env`, usually `default`), replacing one already there, the rest
    unchanged; then `compc self diff` and `compc self push -m "Set up for the user's job"`.
 3. `compc memory add STORE 'TEXT'` for each entry: `notes` unless a store fits better (`compc memory stores`).
-4. `compc reminders create SLUG --cron '...' --timezone TZ --lane LANE --text '...'` for each reminder, LANE as in
+4. `compc reminders create SLUG --cron '...' --timezone TZ --thread KEY --text '...'` for each reminder, KEY as in
    "Where things live", its text saying exactly what to do and where the result goes.
 
 Report one line per change, as self_edit.md says: the revision's link compc printed, `[revision N](URL)`, current,
 or proposed and waiting for a developer to approve it, for each change the revision holds (the job section waits with a model or capability in the same proposal);
 memory entries and reminders as added. Then one sentence each, only where it applies: the new prompt
-reaches each lane from its next new session; new capabilities build after this run and reach runs the user starts once
+reaches each thread from its next new session; new capabilities build after this run and reach runs the user starts once
 built; a missing service waits for the user to create its integration as you described, then for you to `compc self
 add-integration SLUG` it.

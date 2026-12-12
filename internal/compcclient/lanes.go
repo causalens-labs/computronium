@@ -94,11 +94,6 @@ func (c *Client) ListLaneRuns(ctx context.Context, tenant, worker, lane string, 
 	return call[OffsetPageLaneRun](ctx, c, http.MethodGet, lanePath(tenant, worker, lane, "runs")+offsetQuery(limit, offset, url.Values{}), nil)
 }
 
-// SendLaneEvent queues an event on worker's lane, creating the lane on its first event.
-func (c *Client) SendLaneEvent(ctx context.Context, tenant, worker, lane string, body SendLaneEventInBody) (LaneQueued, error) {
-	return call[LaneQueued](ctx, c, http.MethodPost, lanePath(tenant, worker, lane, "events"), body)
-}
-
 // CancelLane ends the lane's live run cancelled and drops its queue into the trace.
 func (c *Client) CancelLane(ctx context.Context, tenant, worker, lane string) (LaneDetail, error) {
 	return call[LaneDetail](ctx, c, http.MethodPost, lanePath(tenant, worker, lane, "cancel"), nil)

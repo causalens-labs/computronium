@@ -330,7 +330,7 @@ func seed(ctx context.Context, bundle string, env map[string]string, log *os.Fil
 	return nil
 }
 
-// push pushes the bundle's files matching glob with the compc command cmd: capabilities skip unchanged versions, templates are replaced.
+// push pushes the bundle's files matching glob with the compc command cmd: capabilities skip unchanged versions and replace changed ones, templates are replaced.
 func push(ctx context.Context, bundle, token string, log *os.File, what, glob string, cmd ...string) error {
 	begin("setup", "pushing %s", what)
 	paths, err := filepath.Glob(filepath.Join(bundle, glob))

@@ -7,11 +7,15 @@ import (
 	"strconv"
 )
 
-// ListThreads lists a page of worker's unarchived threads, or its archived ones, newest first.
-func (c *Client) ListThreads(ctx context.Context, tenant, worker string, archived bool, limit int, cursor string) (PageThread, error) {
-	var q url.Values
+// ListThreads lists a page of worker's unarchived foreground threads, plus its archived ones with archived and its
+// background ones with background, newest first.
+func (c *Client) ListThreads(ctx context.Context, tenant, worker string, archived, background bool, limit int, cursor string) (PageThread, error) {
+	q := url.Values{}
 	if archived {
-		q = url.Values{"archived": {"true"}}
+		q.Set("archived", "true")
+	}
+	if background {
+		q.Set("background", "true")
 	}
 	return call[PageThread](ctx, c, http.MethodGet, apiPath("tenants", tenant, "workers", worker, "threads")+query(limit, cursor, q), nil)
 }
@@ -21,6 +25,20 @@ func (c *Client) ArchiveThread(ctx context.Context, tenant, worker string, threa
 	op := "unarchive"
 	if archived {
 		op = "archive"
+	}
+	return call[Thread](ctx, c, http.MethodPost, apiPath("tenants", tenant, "workers", worker, "threads", strconv.Itoa(int(thread)), op), nil)
+}
+
+// DeleteThread deletes a thread of worker's board for good, with its run, VM, buckets and messages.
+func (c *Client) DeleteThread(ctx context.Context, tenant, worker string, thread int32) error {
+	return c.do(ctx, http.MethodDelete, apiPath("tenants", tenant, "workers", worker, "threads", strconv.Itoa(int(thread))), nil, nil)
+}
+
+// SetThreadBackground moves a thread of worker's board to the background, or to the foreground.
+func (c *Client) SetThreadBackground(ctx context.Context, tenant, worker string, thread int32, background bool) (Thread, error) {
+	op := "foreground"
+	if background {
+		op = "background"
 	}
 	return call[Thread](ctx, c, http.MethodPost, apiPath("tenants", tenant, "workers", worker, "threads", strconv.Itoa(int(thread)), op), nil)
 }
@@ -112,17 +130,17 @@ func (c *Client) ListThreadSubscriptions(ctx context.Context, t ThreadRef, limit
 	return call[OffsetPageThreadSubscription](ctx, c, http.MethodGet, t.path("subscriptions")+offsetQuery(limit, offset, url.Values{}), nil)
 }
 
-// SubscribeThread subscribes a worker's lane to a thread, or returns the existing subscription.
+// SubscribeThread subscribes a worker's thread, by key, to a thread, or returns the existing subscription.
 func (c *Client) SubscribeThread(ctx context.Context, t ThreadRef, body SubscribeBody) (ThreadSubscription, error) {
 	return call[ThreadSubscription](ctx, c, http.MethodPost, t.path("subscriptions"), body)
 }
 
-// UnsubscribeThread deletes worker's lane's subscription to a thread.
-func (c *Client) UnsubscribeThread(ctx context.Context, t ThreadRef, worker, lane string) error {
-	return c.do(ctx, http.MethodDelete, t.path("subscriptions", worker, lane), nil, nil)
+// UnsubscribeThread deletes the subscription of worker's thread key to a thread.
+func (c *Client) UnsubscribeThread(ctx context.Context, t ThreadRef, worker, key string) error {
+	return c.do(ctx, http.MethodDelete, t.path("subscriptions", worker, key), nil, nil)
 }
 
-// ListWorkerSubscriptions lists a page of the thread subscriptions of worker's lanes, oldest first.
+// ListWorkerSubscriptions lists a page of the thread subscriptions of worker's threads, oldest first.
 func (c *Client) ListWorkerSubscriptions(ctx context.Context, tenant, worker string, limit, offset int) (OffsetPageThreadSubscription, error) {
 	path := apiPath("tenants", tenant, "workers", worker, "subscriptions") + offsetQuery(limit, offset, url.Values{})
 	return call[OffsetPageThreadSubscription](ctx, c, http.MethodGet, path, nil)

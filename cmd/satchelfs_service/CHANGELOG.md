@@ -1,5 +1,11 @@
 # satchelfs_service changelog
 
+## 2026.12.12
+
+### Changed
+
+- Applied migrations are logged at start.
+
 ## 2026.12.10
 
 ### Changed

@@ -1,10 +1,10 @@
 # Connectors
 
-A connector turns external events, e.g. a webhook from Forgejo or an alerting system, into events on a worker's lanes.
+A connector turns external events, e.g. a webhook from Forgejo or an alerting system, into events on a worker's threads.
 
 ## Handling an event
 
-The event is a `<connector>` item in the lane's transcript, its facts in the tag:
+The event is a `<connector>` item in the thread's transcript, its facts in the tag:
 
 ```
 <connector n="4" name="forgejo" facts="action=synchronized event=pull_request_sync number=472 repo=acme/app sender=alice" at="10:02">
@@ -12,8 +12,8 @@ alice pull_request_sync synchronized: acme/app#472 Fix the cache https://forgejo
 </connector>
 ```
 
-A lane a connector creates has no thread, so its text output goes nowhere: act with commands, with your own tools (a
-CLI or MCP server with a sandbox credential), where the event's facts say. Connectors are inbound only.
+A thread a connector opens is a background thread: your text is posted there, but nobody outside reads it. Act where
+the event's facts say with your own tools (a CLI or MCP server with a sandbox credential). Connectors are inbound only.
 
 ### Forgejo events
 
@@ -72,7 +72,7 @@ A source posts to `POST /api/inbound/{id}` on compc. There is no token: the requ
 HMAC-SHA256, keyed by its secret's `SIGNING_SECRET`, equals the signature header. An unknown or deleted inbound
 connector and a bad signature are the same 401; a client with many 401s gets 429 for a while. A body is at most 1 MiB.
 Computronium verifies and dedupes a delivery once, then applies the rules of every subscribed worker, so it can land on
-several workers' lanes.
+several workers' threads.
 
 ### Worker connectors
 
@@ -89,21 +89,23 @@ connectors:
 The inbound connector must be owned by one of the worker's `integrations`. A revision naming a deleted one can't be
 approved. A worker connector queues at most 60 events a minute. `compc connectors list` shows a worker's subscriptions.
 
-### From a delivery to a lane
+### From a delivery to a thread
 
 A delivery goes through two stages. Its type reads it into **text** (what the worker reads), **facts** (named strings
 the rules match on) and a **delivery id** (which dedupes a provider's redeliveries). Then the first rule whose `match`
 fits the facts routes it.
 
-Each rule has a `match` and then either a lane or a drop:
+Each rule has a `match` and then either a thread or a drop:
 
 - `match`: fact name to a value or a list of values. `{severity: critical}` matches when the fact `severity` is
   `critical`, `{action: [opened, synchronized]}` when it is either, `{}` always. Values compare as strings, so
   `{draft: true}` and `{number: 472}` need no quotes. A missing fact is the same as an empty one.
-- `routing_key`: the lane, with `{fact}` placeholders, e.g. `pr_{repo}_{number}`. It is slugified: lowercased, each run
-  of other characters becomes `_`, cut to 64 characters, so `pr_acme/app_472` is lane `pr_acme_app_472`. A key
-  starting `thread_` is refused, since those are the board's lanes.
-- `wake`: `all` (default) starts a run; `never` queues the event as context for the lane's next run.
+- `thread_key`: the thread's key, with `{fact}` placeholders, e.g. `pr_{repo}_{number}`. It is slugified: lowercased,
+  each run of other characters becomes `_`, cut to 64 characters, so `pr_acme/app_472` is key `pr_acme_app_472`. The
+  event goes to the worker's thread with that key, or opens a background thread with it, titled by the key.
+  `thread_new` opens a new background thread per event. Any other key starting `thread_` is refused, since those are
+  the board's own threads.
+- `wake`: `all` (default) starts a run; `never` queues the event as context for the thread's next run.
 - `drop: true` drops the event instead.
 
 An event no rule matches is dropped.
@@ -142,7 +144,7 @@ A Forgejo webhook needs no `in`: Computronium knows Forgejo's payloads. It check
 **`bot`** is optional, on the worker connector: the Forgejo login the worker itself acts as, i.e. the user of the
 Forgejo token in its sandbox credential. Computronium learns it only from this field. An event whose `/sender/login`
 equals it, ignoring case, is dropped (reason `the bot's own event`), so the worker's own comments don't wake it. CI runs
-have no sender, so a run the bot triggered still reaches its PR's lane. A rule `{match: {sender: reviewer-bot}, drop:
+have no sender, so a run the bot triggered still reaches its PR's thread. A rule `{match: {sender: reviewer-bot}, drop:
 true}` does the same.
 
 A reviewer, woken on PR changes and given the discussion as context:
@@ -155,13 +157,13 @@ connectors:
       - match: {draft: true}
         drop: true
       - match: {event: [pull_request, pull_request_sync], action: [opened, reopened, synchronized]}
-        routing_key: pr_{repo}_{number}
+        thread_key: pr_{repo}_{number}
         wake: all
       - match: {event: workflow_run_failure}
-        routing_key: pr_{repo}_{number}       # the PR whose CI failed
+        thread_key: pr_{repo}_{number}        # the PR whose CI failed
         wake: all
       - match: {event: pull_request_comment}
-        routing_key: pr_{repo}_{number}
+        thread_key: pr_{repo}_{number}
         wake: never
 ```
 
@@ -172,7 +174,7 @@ Forgejo host: add it to the same integration (a custom one) or another.
 
 `compc inbound deliveries SLUG` lists what an inbound connector received, newest first, with each worker's outcome.
 `compc connectors deliveries INBOUND [--worker W]` and the worker's connector page (About, Integrations tab) show one worker's. Each
-delivery is `queued` with its lane, or `dropped` with why: the type's reason (`the bot's own event`), `no rule
-matches`, `a rule drops it: match {...}`, a routing key error, or `over 60 events a minute`. One no worker's rules match
+delivery is `queued` with its thread key, or `dropped` with why: the type's reason (`the bot's own event`), `no rule
+matches`, `a rule drops it: match {...}`, a thread key error, or `over 60 events a minute`. One no worker's rules match
 is listed once on the inbound connector. Nothing listed means Computronium never accepted it. Check the source's own
 delivery log: a 401 is a wrong URL or secret.

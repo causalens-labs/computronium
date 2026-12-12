@@ -170,6 +170,11 @@ output-options:
     - subscribe-thread-by-id
     - unsubscribe-thread-by-id
     - list-worker-subscriptions
+    - list-swarms
+    - get-swarm
+    - set-swarm-limits
+    - cancel-swarm
+    - archive-swarm
     - request-approval
     - list-approvals
     - get-approval
@@ -188,7 +193,6 @@ output-options:
     - get-lane-transcript
     - list-lane-queue
     - list-lane-runs
-    - send-lane-event
     - cancel-lane
     - next-lane-event
     - count-lane-queue

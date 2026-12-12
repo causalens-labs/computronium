@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/causalens-labs/computronium/internal/buildinfo"
 	"github.com/causalens-labs/computronium/internal/envconfig"
+	"github.com/causalens-labs/computronium/internal/migrationlog"
 	"github.com/causalens-labs/computronium/internal/satchelfsapi"
 	"github.com/causalens-labs/computronium/internal/satchelfsdb"
 	"github.com/causalens-labs/computronium/internal/webserver"
@@ -125,11 +127,17 @@ func run(ctx context.Context, logger *slog.Logger) (err error) {
 			logger.Error("close migration database", "error", closeErr)
 		}
 	}()
-	goose.SetBaseFS(satchelfsdb.Files)
-	if err = goose.SetDialect("postgres"); err != nil {
+	migrations, err := fs.Sub(satchelfsdb.Files, "migrations")
+	if err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
-	if err = goose.UpContext(ctx, migrationDB, "migrations"); err != nil {
+	provider, err := goose.NewProvider(goose.DialectPostgres, migrationDB, migrations)
+	if err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	results, err := provider.Up(ctx)
+	migrationlog.Log(ctx, logger, results, err)
+	if err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	if err = satchelfsapi.Bootstrap(ctx, pool, cfg.AdminToken); err != nil {

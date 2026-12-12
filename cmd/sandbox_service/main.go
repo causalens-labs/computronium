@@ -146,7 +146,7 @@ func run(ctx context.Context, logger *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
-	db, err := sandboxdb.Open(ctx, filepath.Join(cfg.DataDir, "sandbox.db"))
+	db, err := sandboxdb.Open(ctx, filepath.Join(cfg.DataDir, "sandbox.db"), logger)
 	if err != nil {
 		return err
 	}

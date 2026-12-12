@@ -139,8 +139,9 @@ func run(ctx context.Context, dir string) error {
 	}
 	// Warnings: Computronium runs without them, and the next start pushes again. Templates refer to capabilities, so those go first.
 	tok := env[keyCompcToken]
-	_ = push(ctx, bundle, tok, setupLog, "capabilities", "capabilities/*", "capabilities", "push", "--platform") //nolint:errcheck // printed on its progress line.
-	_ = push(ctx, bundle, tok, setupLog, "integration templates", "integrations/*.json",                         //nolint:errcheck // printed on its progress line.
+	// --force: the bundle owns its platform capabilities, so a changed one replaces the version an older bundle pushed.
+	_ = push(ctx, bundle, tok, setupLog, "capabilities", "capabilities/*", "capabilities", "push", "--platform", "--force") //nolint:errcheck // printed on its progress line.
+	_ = push(ctx, bundle, tok, setupLog, "integration templates", "integrations/*.json",                                    //nolint:errcheck // printed on its progress line.
 		"integrations", "templates", "push", "--platform")
 	printReady(env[keyListen], dir, secretsPath, start, first)
 	<-ctx.Done()

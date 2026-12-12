@@ -17,13 +17,13 @@ with no revision or approval. A file the worker overrides stops following them.
 
 ## A lane run
 
-When a lane has a triggering event queued, Computronium runs the revision's command (`compc sop exec` for every
-checkout push) in a VM of the worker's image. That execs the one `run.*` with `sop.env`, its keys overridden by the
-lane's env (only those `worker.yaml`'s `lane_env` allows, plus `MODEL` as any llm `models.json` key), and these in its
-environment:
+A lane is a thread's plumbing: its queue, trace and VM, one per thread. When a lane has a triggering event queued,
+Computronium runs the revision's command (`compc sop exec` for every checkout push) in a VM of the worker's image. That
+execs the one `run.*` with `sop.env`, its keys overridden by the lane's env (only those `worker.yaml`'s `lane_env`
+allows, plus `MODEL` as any llm `models.json` key), and these in its environment:
 
 - `COMPC_URL`, `COMPC_TOKEN`: the run's worker token, valid only while the run is live.
-- `COMPC_LANE`: the routing key. `COMPC_REVISION`: the revision, so `compc sop cat` reads this run's files.
+- `COMPC_LANE`: the thread's key. `COMPC_REVISION`: the revision, so `compc sop cat` reads this run's files.
 - `COMPC_LANE_ENV`: the lane's env as a JSON object, which `compc sop exec` applies over `sop.env`.
 - `COMPC_IMAGE`: the image and its build, `<image id>.<build>`, changed by every rebuild.
 - `COMPC_RUN_ID`: the run's id, which names its log of compc commands that `compc run check` reads.

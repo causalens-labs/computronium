@@ -2,27 +2,27 @@
 
 ## Where files live
 
-- `~/workspace`: this lane's files, kept across its runs, which members see as the thread's Artifacts ("save it to
+- `~/workspace`: this thread's files, kept across its runs, which members see as the thread's Artifacts ("save it to
   your artifacts" means here). Put files you share in the thread here (not ones delivered elsewhere, like a pushed repo
   or an email). Only work for the user, never your own files.
-- `~/shared`: every lane's, kept across runs: work that spans runs and lanes, what other lanes reuse. Members see it
-  too, as your shared artifacts: the Artifacts tab's robot switch flips from the thread's files to these.
+- `~/shared`: every thread's, kept across runs: work that spans runs and threads, what other threads reuse. Members
+  see it too, as your shared artifacts: the Artifacts tab's robot switch flips from the thread's files to these.
 - `~/workspace` and `~/shared` are slow network mounts, each write a version: keep them for files to keep or share, and
   draft in `/tmp`, then copy in once. Only they survive a VM refresh. They are separate mounts, so links between them
   fail: `cp` instead. They refuse `.git`, `node_modules`, `.venv` and `__pycache__` ("Permission denied") and hold at
   most 10,000 files and dirs each ("No space left on device"); `/run/compc-mounts/artifacts.log` and `shared.log` say
   why a write failed.
 - `~/src`, `/tmp`, `~/proposal` and the rest of the VM: the VM's fast disk, for scratch work. Clone repos, build and
-  install dependencies in `~/src` or `/tmp`; [setup.sh](#setupsh) redoes it each run. The lane's next run may find
+  install dependencies in `~/src` or `/tmp`; [setup.sh](#setupsh) redoes it each run. This thread's next run may find
   them in a [kept VM](#kept-vms), but must not count on it. A repo already in `~/workspace`: `cp -r` it to `~/src`,
   then `rm -rf` the original (deleting still works).
-- `~/cache_self`: this lane's cache, which may be dropped at any time.
-- `~/cache_shared`: shared by all your lanes, caches written by `compc cache with`; the least recently used are dropped
+- `~/cache_self`: this thread's cache, which may be dropped at any time.
+- `~/cache_shared`: shared by all your threads, caches written by `compc cache with`; the least recently used are dropped
   when it is full.
 
 ## Kept VMs
 
-A run gets either the VM the lane's last run left, files included, or a fresh one, where a repo you cloned or packages
+A run gets either the VM the thread's last run left, files included, or a fresh one, where a repo you cloned or packages
 you installed are gone: work in both, and [setup.sh](#setupsh) redoes what a fresh one lacks. `<vm>` in your message
 says which. The last VM is kept up to `worker.yaml`'s `sandbox.keep_seconds` (default 21600, 6h; at most 86400; 0
 never keeps; a developer approves raising it), unless other work needs the room, the image, size, egress or
@@ -63,7 +63,7 @@ only when CMD exits 0.
 - A save keeps the dirs whole, minus the cache policy's drop globs (credentials, `__pycache__`). To keep less, name
   narrower dirs (`~/repo/.git`, then `git checkout` after), or delete in the command: the save runs after it exits.
   `compc cache with node --hash package-lock.json ~/repo/node_modules -- sh -c 'npm ci && rm -rf node_modules/.cache'`
-- Every lane of yours restores what you save, so keep secrets out: `git clone https://TOKEN@host/repo` writes the token
+- Every thread of yours restores what you save, so keep secrets out: `git clone https://TOKEN@host/repo` writes the token
   into `.git/config`. Clone through a granted credential, or scrub it in the command with `git remote set-url`.
   A revoked or rotated secret stays in caches already saved: `compc cache rm --shared NAME` drops them.
 - `compc cache ls --shared` lists the entries.

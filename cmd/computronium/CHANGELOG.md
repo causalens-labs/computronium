@@ -1,5 +1,34 @@
 # computronium changelog
 
+## 2026.12.12
+
+### Highlights
+
+- **Swarms: workers that hand off work.** A worker can delegate a task to another worker, or to itself, in a new
+  thread of its swarm. Answers wake the thread that asked, and you set how many threads a swarm may run. Each swarm
+  has its own page to follow the whole tree of work.
+- **Threads, front and center.** Every conversation is now a thread with a stable key. Reminders, connectors and
+  subscriptions point at a thread, or open a fresh one each time, and quiet background threads stay out of your way.
+- **Tidy up in bulk.** Select threads in the sidebar or on a swarm's page and stop, archive or delete them in one go.
+  Archived threads rest: they never start a run until you bring them back, and a deleted thread is gone for good,
+  with its run, VM and files.
+- **Locked down by default.** Model provider keys only ever go to the endpoint they were saved for, tenant providers
+  reach only public hosts, only a worker's owner or a developer pins memory, and every page ships strict security
+  headers.
+
+### Also new
+
+- Escalation profiles can grant SSH keys, usable for exactly as long as the escalation lasts.
+- Help/Feedback and update checks work out of the box with the hosted agora.
+- Click outside a dialog to close it; the full-screen file viewer uses more of the screen.
+- Upgrades show the database migrations they applied.
+
+### Upgrading
+
+Database migrations run on start. `compc` scripts must use thread keys: reminders and subscriptions take `--thread KEY`
+instead of `--lane`, `worker.yaml` uses `thread_key` instead of `routing_key`, and `compc lanes send` is gone. Set
+`COMPC_AGORA_URL` empty to turn off update checks and feedback.
+
 ## 2026.12.10
 
 ### Highlights

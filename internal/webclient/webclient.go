@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"syscall"
 	"time"
 
 	"github.com/sethvargo/go-retry"
@@ -50,6 +51,7 @@ type config struct {
 	backoff     time.Duration
 	retryWrites bool
 	unixSocket  string
+	dialControl func(network, address string, c syscall.RawConn) error
 }
 
 // WithTimeout bounds each attempt; the request context bounds the whole call including retries.
@@ -83,9 +85,15 @@ func WithUnixSocket(path string) Option {
 	return func(c *config) { c.unixSocket = path }
 }
 
+// WithDialControl dials directly (no proxy), calling control with each connection's resolved address before it connects,
+// so control can refuse addresses whatever name resolved to them.
+func WithDialControl(control func(network, address string, c syscall.RawConn) error) Option {
+	return func(c *config) { c.dialControl = control }
+}
+
 // New returns a client with DefaultTimeout, DefaultMaxBody and no retry unless opts say otherwise.
 func New(opts ...Option) *http.Client {
-	cfg := config{timeout: DefaultTimeout, maxBody: DefaultMaxBody, retries: 0, backoff: 0, retryWrites: false, unixSocket: ""}
+	cfg := config{timeout: DefaultTimeout, maxBody: DefaultMaxBody, retries: 0, backoff: 0, retryWrites: false, unixSocket: "", dialControl: nil}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
@@ -98,6 +106,13 @@ func New(opts ...Option) *http.Client {
 			return dialer.DialContext(ctx, "unix", cfg.unixSocket)
 		}
 		base = unix
+	}
+	if cfg.dialControl != nil {
+		guarded := newTransport()
+		guarded.Proxy = nil
+		dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, Control: cfg.dialControl} //nolint:exhaustruct_v5 // defaults otherwise.
+		guarded.DialContext = dialer.DialContext
+		base = guarded
 	}
 	// Timeout stays zero: the transport applies it per attempt.
 	return &http.Client{Transport: &transport{config: cfg, next: otelhttp.NewTransport(base)}, CheckRedirect: nil, Jar: nil, Timeout: 0}

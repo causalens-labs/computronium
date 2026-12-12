@@ -1,7 +1,7 @@
 # Running workers
 
 For developers creating, talking to, debugging and changing workers. Every command's `--help` has its flags. `--worker`
-defaults to the caller when it is a worker, a lane argument to `$COMPC_LANE`.
+defaults to the caller when it is a worker, a thread key argument to `$COMPC_LANE`.
 
 ## Create one
 
@@ -43,7 +43,7 @@ compc workers get triage     # groups ready, image unbuilt -> queued -> building
   built for, until the new one is built. Moving or deleting a tag the image's refs name, or a Computronium deploy
   that changes the runtime, marks it out of date; `compc workers get triage` shows why, and only a rebuild clears it.
 - `compc workers clone triage --slug triage2` (the About page's Clone worker) copies a worker's current revision
-  (same pins), flags and memory, not its threads or lanes. The clone builds its own image.
+  (same pins), flags and memory, not its threads. The clone builds its own image.
 
 ## Egress and credentials
 
@@ -81,22 +81,23 @@ start, approve `keep_seconds: 0` or a rebuild meanwhile.
 
 ## Talk to it
 
-Each thread of its board wakes the worker's lane `thread_N`, and its replies post back there.
+Each thread of its board wakes the worker there, and its replies post back to it. Threads its reminders and connectors
+open are background threads, out of the default list.
 
 ```sh
-compc threads create "Sort issue 12" "Please sort it." --worker triage   # prints 1
-compc threads create "Sort Q4" "Please sort it." --attach q4.csv --worker triage   # the file first, then one wake
+compc delegate triage "Sort issue 12" "Please sort it."   # prints 1
+compc delegate triage "Sort Q4" "Please sort it." --attach q4.csv   # the file first, then one wake
 compc threads show 1 --worker triage
 compc inbox                                   # threads a worker answered since you last posted
-compc lanes send daily --worker triage --text "Post the standup."   # a lane without a thread: no reply posted
+compc threads list --background --worker triage   # its background threads too
 ```
 
 ## See what it does
 
 ```sh
-compc lanes list --worker triage                       # run state and summary per lane
-compc lanes transcript thread_1 --worker triage        # the lane as the worker's prompt reads it
-compc lanes search "deploy key" --worker triage        # its lanes' messages, connector events and text, best first
+compc lanes list --worker triage                       # run state and summary per thread
+compc lanes transcript thread_1 --worker triage        # the thread as the worker's prompt reads it
+compc lanes search "deploy key" --worker triage        # its threads' messages, connector events and text, best first
 compc lanes trace thread_1 --worker triage --last 20   # every row, compc's run elements included
 compc lanes trace thread_1 --worker triage --grep "exit 1"   # the n of each row holding every word
 compc lanes tool thread_1 42 --worker triage           # tool call 42's input and output as plain text
@@ -105,9 +106,9 @@ compc lanes cancel thread_1 --worker triage            # end the live run and dr
 ```
 
 A failed run requeues its events and retries after 2, 10, 50, then 250 minutes. The fifth failure gives up and drops
-the queue. Approving a revision, a new post on the lane's thread or the lane page's Retry now retries a backing-off lane
+the queue. Approving a revision, a new post on the thread or the lane page's Retry now retries a backing-off thread
 at once. A run's stderr tail is on its `run_ended` element in the trace; a worker image the node refuses (e.g. over its
-capacity) shows on `compc workers get` as the image's error, and its lanes wait.
+capacity) shows on `compc workers get` as the image's error, and its threads wait.
 
 ## Change it
 
@@ -144,12 +145,12 @@ Writing a SOP: [sop.md](sop.md). A capability: [capabilities.md](capabilities.md
 
 ## Reminders
 
-`worker.yaml`'s `reminders` each fire on their lane (`routing_key`); how they sync with runtime ones and fire:
+`worker.yaml`'s `reminders` each fire on their thread (`thread_key`); how they sync with runtime ones and fire:
 [SKILL.md](SKILL.md#reminders).
 
 ## Connectors
 
-`worker.yaml`'s `connectors` route the tenant's inbound connectors' events to the worker's lanes:
+`worker.yaml`'s `connectors` route the tenant's inbound connectors' events to the worker's threads:
 [connectors.md](connectors.md).
 
 ## Integrations
@@ -159,9 +160,9 @@ their MCP connections [mcp_connections.md](mcp_connections.md).
 
 ## Memory
 
-A worker's memory bank holds stores of short numbered entries its runs see in their prompt, live across its lanes (how
+A worker's memory bank holds stores of short numbered entries its runs see in their prompt, live across its threads (how
 a worker uses it: [SKILL.md](SKILL.md#memory)). The worker, any human member who may use it and developers add,
-correct or delete entries; only a human pins one, and a pinned one no worker changes. Give a worker a store with
+correct or delete entries; only its owner or a developer, human, pins one, and nobody else changes a pinned one. Give a worker a store with
 guidance saying what belongs, so it knows when to write and read it.
 
 ```sh

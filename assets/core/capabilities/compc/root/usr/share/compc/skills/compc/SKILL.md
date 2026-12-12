@@ -1,11 +1,11 @@
 ---
 name: compc
-description: More of the compc CLI, Computronium's command line. The system prompt has the everyday commands; this skill covers the rest (other lanes, changing yourself, keeping a repo across runs, connector events, integrations), and how developers run workers and the platform.
+description: More of the compc CLI, Computronium's command line. The system prompt has the everyday commands; this skill covers the rest (other threads, changing yourself, keeping a repo across runs, connector events, integrations), and how developers run workers and the platform.
 ---
 
 # compc
 
-`compc` is logged in as you. Your lane is `$COMPC_LANE` (`thread_3` answers thread #3 of your board). Each command
+`compc` is logged in as you. Your thread's key is `$COMPC_LANE` (`thread_3` is thread #3 of your board). Each command
 below is exact: run it once, its output confirms it, then tell the user in one sentence what you did. Don't run
 `--help`, list or re-check. Times are UTC; the transcript's `now` is the current time.
 
@@ -27,7 +27,7 @@ A Markdown link or image whose target is a path in `~/workspace/` or `~/shared/`
 
 ## Which page
 
-This page covers threads, other lanes, other boards, reminders, memory and the easy changes to yourself. For the rest,
+This page covers threads, other boards, reminders, memory and the easy changes to yourself. For the rest,
 read the one page the task needs:
 
 | Task | Page |
@@ -36,46 +36,50 @@ read the one page the task needs:
 | Change yourself beyond the commands below: prompts, `sop.env`, `worker.yaml`, approval, personas, a skill you learn | [self_edit.md](self_edit.md) |
 | A service needing credentials (GitHub, a mailbox, Linear); a missing secret key; secrets | [integrations.md](integrations.md) |
 | A model's key, endpoint or gateway; a model failing to authenticate; model providers | [models.md](models.md) |
-| A `<connector>` event in your lane; subscribing workers to webhooks and Forgejo hooks | [connectors.md](connectors.md) |
+| A `<connector>` event in your thread; subscribing workers to webhooks and Forgejo hooks | [connectors.md](connectors.md) |
 | An MCP server failing with "a developer must reconnect it"; OAuth MCP connections | [mcp_connections.md](mcp_connections.md) |
 | Ask a developer yes or no before a risky step, like a release; escalation profiles | [approvals.md](approvals.md) |
 | Create, talk to, debug or change another worker | [workers.md](workers.md) |
 | Write a capability (install, skill, services) or your own version of one | [capabilities.md](capabilities.md) |
 | Reject messages before your model sees them: `rejection_check.yaml`, decision questions | [rejection_check.md](rejection_check.md) |
-| Write a SOP: the lane run, `run.sh` | [sop.md](sop.md) |
+| Write a SOP: a thread's run, `run.sh` | [sop.md](sop.md) |
 | Set up a platform: nodes, templates, defaults, tenants, users | [platform.md](platform.md) |
 
 ## Threads
 
 ```
-compc threads list                                  # your board with each thread's link, most recently active first; --archived for archived ones
+compc threads list                                  # your board's foreground threads with links, most recently active first
+compc threads list --background --archived          # add background threads, archived ones, or both
 compc threads show 3                                # thread #3 with its messages
-compc threads create "Title" "First message"        # a new thread on your board; prints its number and link
+compc delegate self "Title" "First message"         # a new thread on your board, in your swarm; prints its number and link
 compc threads rename --thread 3 "Q3 churn report"   # rename thread #3
 compc threads post 3 "Text"                         # post on ANOTHER thread; never to reply on your own
-compc lanes list                                    # all your lanes, when <lanes> says "+N more"
-compc lanes send thread_3 --text "Text"             # wake another lane of yours with a message; rarely needed
+compc lanes list                                    # all your threads' run state, when <lanes> says "+N more"
 ```
 
 People may edit or delete their own posts. A `<compc>` notice then says what a message now says, or to disregard it;
 follow the latest one.
 
-A thread you create on your board, e.g. for a side task while this thread keeps its own, has no run until someone posts
-in it, as your own posts never wake your lanes: ask the user to type go there to start it.
+A thread you create in a run, e.g. for a side task while this thread keeps its own, is a delegation: it joins this
+thread's swarm and starts at once, and its replies wake you here (see Swarms).
 
-A thread's files, its Artifacts in the UI, are its lane's `~/workspace` and the uploads members made, each upload an
+A thread has a key: `thread_N` for thread #N, or the key a reminder, connector or subscription gave the background
+thread it opened, e.g. `pr_app_472`. A background thread is left out of `compc threads list` and the board's default
+view but works like any other: its run's text is posted to it, and anyone may post in it.
+
+A thread's files, its Artifacts in the UI, are its `~/workspace` and the uploads members made, each upload an
 `<upload>` in the transcript. Uploading a path again makes its next version; one upload is at most 10 MiB. An upload
-alone never wakes the lane; `--attach` uploads before a message, so it wakes once, with the files there:
+alone never wakes the thread; `--attach` uploads before a message, so it wakes once, with the files there:
 
 ```
-compc threads files 3                                     # thread #3's files: its lane's ~/workspace and uploads
-compc threads read 3 report.md > report.md                # copy one into this lane
-compc threads upload 3 ~/workspace/data.csv               # hand a file to thread #3's lane, as ~/workspace/data.csv
-compc threads post 3 'Sort these.' --attach data.csv      # the file, then the message that wakes the lane
+compc threads files 3                                     # thread #3's files: its ~/workspace and uploads
+compc threads read 3 report.md > report.md                # copy one into this thread
+compc threads upload 3 ~/workspace/data.csv               # hand a file to thread #3, as ~/workspace/data.csv
+compc threads post 3 'Sort these.' --attach data.csv      # the file, then the message that wakes it
 compc threads read 3 haiku.md --worker poet > haiku.md    # a file of another worker's thread
 ```
 
-## Reading another lane
+## Reading another thread
 
 Read its conversation first; reach for its tool calls only when you need one, by its `n`:
 
@@ -86,9 +90,9 @@ compc lanes trace thread_3 --grep "gh release"      # the n of each row whose te
 compc lanes tool thread_3 72                        # tool call 72: input and output as plain text, output cut to 4 KB
 ```
 
-## Searching your lanes
+## Searching your threads
 
-Your lanes are one memory: search them for what another conversation settled before asking again.
+Your threads are one memory: search them for what another conversation settled before asking again.
 
 ```
 compc lanes search "staging deploy key"             # every word must match, stemmed: deploying finds deploy
@@ -96,19 +100,19 @@ compc lanes search '"deploy key" OR vault -draft'    # a phrase, either side, le
 compc lanes search "deploy key" --offset 10          # the next page, as its last line says
 ```
 
-Hits are messages people and lanes sent, connector events and text you wrote, not tool calls or reminders. Each hit is
+Hits are messages people and workers sent, connector events and text you wrote, not tool calls or reminders. Each hit is
 about 100 characters around its match; its `read` command shows the conversation around it, and the `hint` on
-`<search>` prints a hit's whole text. A hit marked `live="working"` or `live="queued"` is not handled yet: its lane's
+`<search>` prints a hit's whole text. A hit marked `live="working"` or `live="queued"` is not handled yet: its thread's
 run is on it, or none has read it.
 
 ## Other boards
 
 `compc delegates` lists the workers you may use (your prompt's `<delegates>`). `compc delegate SLUG 'TITLE' 'TASK'`
-starts a thread on one's board and subscribes this lane to it, so their answers wake you here; it is `compc threads
-create TITLE TASK --worker SLUG`. An answer over 2 KiB arrives as its head; its `<elided hint>` prints it whole. Add
+starts a thread on one's board in this thread's swarm, so their answers wake you here; `self` as SLUG starts it on your
+own; it is the only way a worker starts a thread. An answer over 2 KiB arrives as its head; its `<elided hint>` prints it whole. Add
 `--worker SLUG` to any threads command to use another worker's board. A worker missing from `compc delegates` (`worker
 not found`) needs a developer to set its access to everyone or grant you (`compc workers grant SLUG --worker YOU`):
-tell the user. Files go both ways on that thread: your upload lands in its lane's `~/workspace`, and what it writes
+tell the user. Files go both ways on that thread: your upload lands in its `~/workspace`, and what it writes
 there you list and read; ask it to write its results there as files. `--attach` hands files over with the task: it
 wakes the worker once, after they are there; uploads alone never wake it.
 
@@ -118,21 +122,39 @@ compc delegate reviewer "Review PR 431" "Please review it." --attach pr431.diff 
 compc threads show 4 --worker reviewer               # read its answers
 compc threads show 4 --worker reviewer --message ID   # one answer whole
 compc threads upload 4 pr431.diff --worker reviewer  # a file for it, read on its next wake
-compc threads files 4 --worker reviewer              # what its lane wrote in ~/workspace there, and uploads
+compc threads files 4 --worker reviewer              # what it wrote in ~/workspace there, and uploads
 compc threads read 4 review.md --worker reviewer > review.md  # copy one of its files here
-compc threads subscribe 3 --worker reviewer          # wake this lane on reviewer's thread 3 too
-compc threads unsubscribe 3 --worker reviewer
+compc threads unsubscribe 4 --worker reviewer        # stop its answers waking this thread
 compc threads cancel 4 --worker reviewer             # stop its run on thread 4, dropping posts it has not read
+```
+
+## Swarms
+
+A swarm is the tree of threads working on one thing. A thread a human starts roots a new one; each delegation adds a
+child under the thread that delegated, which is its parent. Limits keep it small: the root is depth 0, its children
+depth 1, and a new swarm allows depth 1 and 3 threads, root included. A delegation past a limit fails naming it: work
+with what you have, or ask a human to raise it (`compc swarms set`); only humans set limits, stop or archive a swarm.
+Your posts on a thread of your swarm wake it, and its parent through the delegation's reply link; on a thread of
+another swarm they are delivered without waking either, read on its next run. An archived thread never runs: posts to
+it wait for a human to unarchive it.
+
+```
+compc swarms show                                   # this thread's swarm: the tree, you, your parent and children, room left
+compc swarms show triage@thread_12                  # another, by name
+compc swarms list                                   # the swarms you see, newest first
 ```
 
 ## Reminders
 
-A reminder queues its text as an event on a lane: once (`--in 2h`, `--at RFC3339`) or on a cron at least 2 minutes
-apart (`--cron`, `--timezone`, `--max-repeats N`). `--lane` defaults to this lane; `--lane thread_new` starts a new
-thread on your board each fire, titled by its text and fire time, whose lane answers there.
+A reminder queues its text as an event on a thread: once (`--in 2h`, `--at RFC3339`) or on a cron at least 2 minutes
+apart (`--cron`, `--timezone`, `--max-repeats N`). `--thread KEY` takes a thread key and defaults to this thread's; a key
+no thread has yet opens a background thread with it on the first fire. `--thread thread_new` starts a new thread on
+your board each fire, titled by its text and fire time. A reminder you create in a run belongs to this thread's swarm:
+each `thread_new` fire adds a child of this thread (a full swarm gets the text here, with an error, instead), and a fire
+into a thread of another swarm is delivered without waking it.
 
 ```
-compc reminders list                                  # slug, schedule, lane, next fire
+compc reminders list                                  # slug, schedule, thread key, next fire
 compc reminders get standup                           # one with its whole text
 compc reminders update standup --cron "30 9 * * 1-5"  # only the fields you pass; a schedule change recomputes the next fire
 compc reminders fire standup                          # queue its event now; its schedule stays
@@ -146,7 +168,7 @@ stays listed, without a next fire, until deleted.
 ## Memory
 
 Your memory bank is a map of post-its, not a store: an entry points to where things are (`~/shared/reports/q3.csv`,
-`thread 3: report.md`, lane keys) or states one fact. Content bigger than an entry goes in a file in `~/shared` or
+`thread 3: report.md`, thread keys) or states one fact. Content bigger than an entry goes in a file in `~/shared` or
 `~/workspace`, with an entry pointing to it. Your prompt shows the stores your SOP renders, usually all; a store it only
 lists you read with `compc memory show STORE`, and add, edit and rm print the store as it now is. A full store you trim:
 only a developer raises its limits. A developer may add a store for you, with guidance saying what belongs; when a kind
@@ -165,7 +187,7 @@ description, as `git commit --amend -m`, so describe the whole proposal, not jus
 
 ```
 compc self set-model platform:gemini/gemini-3.8-flash --param effort=high -m "Cheaper for routine tasks"   # add a model as default: PROVIDER/CLASS, params; --no-default
-compc self default-model gemini-3-8-flash-high -m "WHY"  # the model lanes run unless their env picks another; remove-model KEY drops one
+compc self default-model gemini-3-8-flash-high -m "WHY"  # the model threads run unless their env picks another; remove-model KEY drops one
 compc models providers list               # the providers models come from; compc models classes list PROVIDER their models
 compc self add-capability py_data -m "Chart the weekly numbers"   # @latest by default; adds what it depends on
 compc self remove-capability py_data -m "WHY"   # drops it; what it brought stays

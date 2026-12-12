@@ -29,6 +29,10 @@ pi's compat object for a server it needs it for, headers sent on every request (
 NAME, e.g. Vertex AI's `{"x-goog-api-key": "$VERTEX_API_KEY"}`), and the model's limits (default pi's 128000 and 16384). `--capability REF@TAG`
 (repeatable) names a capability a worker picking one of its models gets added, e.g. a gateway's hosts and CA.
 
+A tenant provider's base_url must be a public host: loopback, private and link-local ones are for platform providers only.
+A provider's key never goes anywhere new: base_url never changes (delete the provider and create it again), and its
+secret's hosts and `*_BASE_URL` keys change only by replacing the secret on the provider (`edit --set`), key included.
+
 | type | keys it reads | native harness |
 | --- | --- | --- |
 | anthropic | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`; public `ANTHROPIC_BASE_URL` for a gateway | claude |
