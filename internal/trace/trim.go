@@ -18,21 +18,25 @@ type Truncation struct {
 // minFieldBytes is the least Trim keeps of a field.
 const minFieldBytes = 64
 
-// Marshal encodes the element, trimming oversized fields to fit MaxElementBytes.
+// Marshal encodes the element, trimming oversized fields to fit MaxElementBytes, or MaxToolBytes for a tool call.
 func Marshal(e Element) ([]byte, error) {
+	limit := MaxElementBytes
+	if e.Type == TypeTool {
+		limit = MaxToolBytes
+	}
 	out, err := encode(e)
-	if err != nil || len(out) <= MaxElementBytes {
+	if err != nil || len(out) <= limit {
 		return out, err
 	}
 	// Escaping can inflate a trimmed field, so tighten the per-field budget until the whole fits.
-	for budget := MaxElementBytes / 2; ; budget /= 2 {
+	for budget := limit / 2; ; budget /= 2 {
 		out, err = encode(Trim(e, budget))
-		if err != nil || len(out) <= MaxElementBytes || budget <= minFieldBytes {
+		if err != nil || len(out) <= limit || budget <= minFieldBytes {
 			break
 		}
 	}
-	if err == nil && len(out) > MaxElementBytes {
-		return nil, fmt.Errorf("encode trace element: %d bytes after trimming, over the %d limit", len(out), MaxElementBytes)
+	if err == nil && len(out) > limit {
+		return nil, fmt.Errorf("encode trace element: %d bytes after trimming, over the %d limit", len(out), limit)
 	}
 	return out, err
 }

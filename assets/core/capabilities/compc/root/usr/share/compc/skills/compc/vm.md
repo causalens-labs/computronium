@@ -59,6 +59,9 @@ compc cache with node-modules --hash package-lock.json ~/repo/node_modules -- np
 `compc cache with NAME --hash FILE... DIR... -- CMD`: a hit restores DIRs and skips CMD. The cache key is NAME, the
 hashed files, CMD, the DIRs and your image: change any and the next run misses, runs CMD and saves again. A miss saves
 only when CMD exits 0.
+- `--any-image` leaves your image out of the key, so the entry outlives image rebuilds. Use it only for a tool that checks
+  what it reuses, like Go's build cache. A hit never saves, so `--hash` what should replace it, the toolchain pin too:
+  `compc cache with go-build --any-image --hash go.sum --hash mise.toml ~/.cache/go-build -- go build ./...`
 
 - A save keeps the dirs whole, minus the cache policy's drop globs (credentials, `__pycache__`). To keep less, name
   narrower dirs (`~/repo/.git`, then `git checkout` after), or delete in the command: the save runs after it exits.

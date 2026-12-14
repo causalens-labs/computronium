@@ -88,6 +88,9 @@ type Hooks struct {
 	HarnessSessionID func(string)
 	// Raw gets the harness's raw stdout and stderr as they arrive; a write error stops further writes to it.
 	Raw io.Writer
+	// NewSession gets the session's start once, when a turn begins a new harness conversation (none to resume yet): before
+	// the harness runs, or for claude at its init event, after HarnessSessionID. It must not block.
+	NewSession func(SessionStart)
 }
 
 // Limits bounds each turn from its start, with inactivity reset on stdout or stderr bytes.
@@ -372,6 +375,17 @@ func (m Manager) runTurn(ctx context.Context, session Session, message string, h
 	parser.onSessionID, parser.reportedID = hooks.HarnessSessionID, session.HarnessSessionID
 	if hooks.HarnessSessionID != nil && session.HarnessSessionID != "" {
 		hooks.HarnessSessionID(session.HarnessSessionID)
+	}
+	if hooks.NewSession != nil && session.HarnessSessionID == "" {
+		start := sessionStart(session)
+		if session.Harness == "claude" {
+			parser.onInit = func(tools []string, version string) {
+				start.Tools, start.HarnessVersion = tools, version
+				hooks.NewSession(start)
+			}
+		} else {
+			hooks.NewSession(start)
+		}
 	}
 	var raw *sharedWriter
 	if hooks.Raw != nil {

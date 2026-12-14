@@ -1,5 +1,30 @@
 # computronium changelog
 
+## 2026.12.14
+
+### Highlights
+
+- **See how every worker is doing.** The Develop page opens with a Workers table: each worker's image status and how
+  its latest run ended, one click from the thread. Every card shows its counts too.
+- **Paste straight into a thread.** Press Ctrl/Cmd+V anywhere on a thread page and it lands in the message box.
+  Screenshots and copied images attach themselves.
+- **Clearer revisions.** A revision's page shows exactly what changes: a summary, inline before/after for each value,
+  list items added and removed, and line numbers in the diff.
+- **Know when a worker has extra powers.** A thread running with a raised escalation profile shows it in a bar that says
+  when it ends, with a button to end it now.
+
+### Also new
+
+- Markdown files in the file viewer show their relative images and links, and `#anchor` links open the right file.
+- Easier thread list and steadier scrolling on phones.
+- A friendly error page with a way home instead of a dead end.
+- Traces record each session's system prompt and tools, for analysing how a worker ran.
+- `compc cache with --any-image` keeps a cache, like Go's build cache, warm across image rebuilds.
+
+### Upgrading
+
+Database migrations run on start.
+
 ## 2026.12.12
 
 ### Highlights

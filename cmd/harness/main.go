@@ -404,7 +404,7 @@ the harness binary, can drop it.
 			}
 			if up != nil {
 				up.start(ctx)
-				hooks.Events, hooks.HarnessSessionID = up.event, up.sessionID
+				hooks.Events, hooks.HarnessSessionID, hooks.NewSession = up.event, up.sessionID, up.newSession
 			}
 			if rejectionFile != "" {
 				reject.check, reject.err = loadRejectionCheck(rejectionFile)
@@ -448,7 +448,7 @@ the harness binary, can drop it.
 	cmd.Flags().BoolVar(&template, "template", false, "expand {{sh: CMD}} in the message and system prompt to CMD's output")
 	cmd.Flags().StringVar(&traceTo, "trace-to", "", "write the final session JSON to this file")
 	cmd.Flags().StringVar(&logTo, "log-to", "", "write the harness's raw stdout and stderr to this file as they arrive")
-	cmd.Flags().BoolVar(&upload, "upload-to-compc", false, "post assistant messages, thinking and tool calls (started, then their result) to the lane run of COMPC_URL and COMPC_TOKEN as they arrive")
+	cmd.Flags().BoolVar(&upload, "upload-to-compc", false, "post a new session's start (new_session: tools and the system prompt after --template expansion, so a secret a {{sh:}} command prints lands in the trace), assistant messages, thinking and tool calls (started, then their result) to the lane run of COMPC_URL and COMPC_TOKEN as they arrive")
 	cmd.Flags().StringVar(&request.Resume, "resume", "", "ID of the session to run another turn of")
 	cmd.Flags().BoolVar(&resumeLatest, "resume-latest", false, "resume the latest session if the --resume-* limits allow, else start a new one from this run's flags")
 	cmd.MarkFlagsMutuallyExclusive("resume", "resume-latest")

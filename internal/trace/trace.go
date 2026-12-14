@@ -70,8 +70,11 @@ type Error struct {
 //go:embed element.schema.json
 var Schema []byte
 
-// MaxElementBytes is the hard cap of one element's JSON, which Marshal trims to.
-const MaxElementBytes = 32 << 10
+// MaxElementBytes is the hard cap of one element's JSON, which Marshal trims to: under compc's 256 KiB, leaving room for jsonb's spaces.
+const MaxElementBytes = 240 << 10
+
+// MaxToolBytes is the lower cap Marshal trims a tool call to, as the model reads its input and output in full.
+const MaxToolBytes = 64 << 10
 
 // Validate checks an element's envelope: a JSON object of at most MaxElementBytes with a non-empty string `type`.
 func Validate(raw []byte) error {

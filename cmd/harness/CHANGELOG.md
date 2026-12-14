@@ -1,5 +1,12 @@
 # harness changelog
 
+## 2026.12.14
+
+### Added
+
+- A new session's system prompt and tools are recorded as a `new_session` trace element; tool calls are capped at
+  64 KiB, other elements at 240 KiB.
+
 ## 2026.12.12
 
 ### Changed

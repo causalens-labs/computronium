@@ -293,8 +293,9 @@ def clock(at: str) -> str:
     return at[11:19] if len(at) >= 19 else at
 
 
-def render_row(row: Json, tool_chars: int = 2000, text_chars: int = 8000) -> str | None:
-    """A trace row as compact plain text, each line prefixed with [n time]; None for rows that say nothing."""
+def render_row(row: Json, tool_chars: int = 2000, text_chars: int = 8000, system_prompt: bool = False) -> str | None:
+    """A trace row as compact plain text, each line prefixed with [n time]; None for rows that say nothing.
+    A new_session row is one line, with its system prompt (cut to text_chars) only when system_prompt is set."""
     b, n, at = row.get("body") or {}, row.get("n"), row.get("at", "")
     tag = f"[{n} {clock(at)}]"
     status = row.get("status")
@@ -334,6 +335,10 @@ def render_row(row: Json, tool_chars: int = 2000, text_chars: int = 8000) -> str
         code = f", exit {b['exit_code']}" if b.get("exit_code") is not None else ""
         err = f"\n[{n}] stderr: {cut(str(b['stderr']), tool_chars)}" if b.get("stderr") else ""
         return f"{tag} --- run ended {b.get('status', '?')}{code}{err}"
+    if typ == "new_session":
+        line = f"{tag} --- new session: {' '.join(str(b[k]) for k in ('harness', 'model') if b.get(k))}, {len(b.get('tools') or [])} tools"
+        prompt = str(b.get("system_prompt") or "")
+        return line + (f"\n[{n}] system prompt: {cut(prompt, text_chars)}" if system_prompt and prompt else "")
     if typ == "cancelled":
         return f"{tag} --- cancelled"
     if typ == "gave_up":
@@ -375,11 +380,11 @@ def windows(sizes: list[int], budget: int, overlap: int) -> list[tuple[int, int]
 
 
 def chunk_lane(rows: list[Json], slug: str, lane: str, max_tokens: int, overlap: int, tool_chars: int,
-               text_chars: int) -> list[tuple[Json, str]]:
+               text_chars: int, system_prompt: bool = False) -> list[tuple[Json, str]]:
     """A lane's rows rendered and split into chunks: (entry without path, text) pairs."""
     blocks = []
     for row in rows:
-        text = render_row(row, tool_chars, text_chars)
+        text = render_row(row, tool_chars, text_chars, system_prompt)
         if text is not None:
             blocks.append((row["n"], cap_block(text, max_tokens)))
     spans = windows([est_tokens(t) + 1 for _, t in blocks], max_tokens - HEADER_TOKENS, overlap)
@@ -435,7 +440,7 @@ def cmd_chunk(args: argparse.Namespace) -> int:
         rows = read_jsonl(base / "raw" / meta["slug"] / (lane_file(meta["lane"]) + ".jsonl"))
         if since:
             rows = [r for r in rows if r.get("at") and parse_time(r["at"]) >= since]
-        for entry, text in chunk_lane(rows, meta["slug"], meta["lane"], args.max_tokens, args.overlap, args.tool_chars, args.text_chars):
+        for entry, text in chunk_lane(rows, meta["slug"], meta["lane"], args.max_tokens, args.overlap, args.tool_chars, args.text_chars, args.system_prompt):
             rel = Path("chunks") / meta["slug"] / lane_file(meta["lane"]) / f"{entry['part']:04d}.txt"
             (new / rel.relative_to("chunks")).parent.mkdir(parents=True, exist_ok=True)
             (new / rel.relative_to("chunks")).write_text(text, encoding="utf-8")
@@ -448,7 +453,7 @@ def cmd_chunk(args: argparse.Namespace) -> int:
     shutil.rmtree(old, ignore_errors=True)
     write_atomic(base / "chunks.jsonl", "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries))
     params = {"max_tokens": args.max_tokens, "overlap": args.overlap, "tool_chars": args.tool_chars,
-              "text_chars": args.text_chars, "since": since.isoformat() if since else None}
+              "text_chars": args.text_chars, "system_prompt": args.system_prompt, "since": since.isoformat() if since else None}
     write_atomic(base / "chunk.json", json.dumps(params, indent=1) + "\n")
     print(f"{len(metas)} lanes, {len(entries)} chunks of at most {args.max_tokens} est tokens (bytes / {BYTES_PER_TOKEN}), {args.overlap} overlap"
           + (f", rows since {since.isoformat()}" if since else ""))
@@ -1617,6 +1622,7 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--overlap", type=int, default=DEFAULT_OVERLAP, help=f"est tokens repeated from the previous chunk (default {DEFAULT_OVERLAP})")
     c.add_argument("--tool-chars", type=int, default=2000, help="chars kept of a tool input or output, head and tail (default 2000)")
     c.add_argument("--text-chars", type=int, default=8000, help="chars kept of a message or thinking (default 8000)")
+    c.add_argument("--system-prompt", action="store_true", help="include each new session's system prompt, cut to --text-chars (default left out)")
     c.add_argument("--since", help="only rows since: 7d, 12h or an ISO date/time (default the time fetch --since resolved)")
     c.add_argument("--questions", help="a questions file or built-in set, to count its tokens in the estimate")
     c.set_defaults(func=cmd_chunk)

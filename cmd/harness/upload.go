@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -52,6 +53,8 @@ type queued struct {
 	item             harness.Item
 	harnessSessionID string
 	end              bool
+	// start, when set, is a new_session element to post instead of item.
+	start *harness.SessionStart
 }
 
 // startedCall is a tool call posted at its start: its element's key, and its input, which its result comes without.
@@ -105,8 +108,18 @@ func (u *uploader) event(item harness.Item) {
 	default:
 		return
 	}
+	u.push(queued{key: key, item: item, harnessSessionID: u.harnessSessionID, end: end, start: nil})
+}
+
+// newSession is harness.Hooks.NewSession: it queues a new_session element ahead of the conversation's first items.
+func (u *uploader) newSession(start harness.SessionStart) {
+	var none harness.Item
+	u.push(queued{key: uuid.Must(uuid.NewV7()).String(), item: none, harnessSessionID: u.harnessSessionID, end: false, start: &start})
+}
+
+func (u *uploader) push(q queued) {
 	u.mu.Lock()
-	u.queue = append(u.queue, queued{key: key, item: item, harnessSessionID: u.harnessSessionID, end: end})
+	u.queue = append(u.queue, q)
 	u.mu.Unlock()
 	select {
 	case u.wake <- struct{}{}:
@@ -200,9 +213,32 @@ func refused(err error) bool {
 
 var errEncode = errors.New("encode element")
 
+// newSessionElement is a new_session element, its system prompt cut to keep it under trace.MaxElementBytes.
+func newSessionElement(s harness.SessionStart, harnessSessionID string) compcclient.AddLaneElementJSONRequestBody {
+	prompt := s.SystemPrompt
+	// The limit counts the prompt JSON-escaped, leaving 16 KiB for the other fields.
+	for limit := trace.MaxElementBytes - 16<<10; ; {
+		escaped, err := json.Marshal(prompt)
+		if err != nil || len(escaped) <= limit {
+			break
+		}
+		prompt = strings.ToValidUTF8(prompt[:len(prompt)*limit/len(escaped)*9/10], "") + "\n[... system prompt cut ...]"
+	}
+	// compc drops empty strings and nulls when it reads the element back.
+	return compcclient.AddLaneElementJSONRequestBody{
+		"type": "new_session", "harness": s.Harness, "harness_version": s.HarnessVersion, "model": s.Model, "effort": s.Effort,
+		"lean": s.Lean, "system_prompt": prompt, "skills": s.Skills, "mcp_servers": s.MCPServers, "tools": s.Tools,
+		"harness_session_id": harnessSessionID,
+	}
+}
+
 // post sends q's item as a lane element, or its result to the element posted at its start, trimmed like a stored trace element:
-// 32 KiB with its input, under compc's 64 KiB, with NULs replaced.
+// trace.MaxToolBytes for a tool call with its input, trace.MaxElementBytes otherwise, under compc's 256 KiB, with NULs replaced.
 func (u *uploader) post(ctx context.Context, q queued) error {
+	if q.start != nil {
+		_, err := u.client.AddLaneElement(ctx, q.key, newSessionElement(*q.start, q.harnessSessionID))
+		return err
+	}
 	data, err := trace.Marshal(q.item)
 	var e harness.Item
 	if err == nil {

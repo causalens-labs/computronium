@@ -69,6 +69,10 @@ An unknown worker or a failed lane is named on stderr. Nothing fetched: say so a
 selection is chunked and scored. `chunk` scores only rows since the time `fetch --since` resolved; `chunk --since`
 overrides it (e.g. `--since 2000-01-01` for the selected lanes' whole history).
 
+A `new_session` row opens each harness session with the worker's rendered system prompt (up to 240 KiB) and its tool
+names. `chunk` shows it as one line without the prompt, which would fill chunks with the same text; pass
+`chunk --system-prompt` only when the analysis is about the prompt itself.
+
 ## 5. Analysis type
 
 Ask the user: alignment (the agent doing something it should not), performance (the agent struggling), or custom

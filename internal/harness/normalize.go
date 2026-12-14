@@ -23,6 +23,13 @@ type parsed struct {
 	// completed is set once the harness reported the end of the turn.
 	completed bool
 	err       *Error
+	// init is claude's init event: the model's tools and claude's version.
+	init *claudeInit
+}
+
+type claudeInit struct {
+	Tools   []string
+	Version string
 }
 
 // tools indexes tool calls by ID so results and completions update the call in place.
@@ -69,13 +76,15 @@ type lineParser struct {
 	// onSessionID gets the harness session id each time it changes from reportedID.
 	onSessionID func(string)
 	reportedID  string
+	// onInit gets claude's tools and version once, at its init event.
+	onInit func(tools []string, version string)
 }
 
 func newLineParser(harness string, sink func(Item)) *lineParser {
 	lp := &lineParser{
-		harness: harness, p: parsed{items: []Item{}, result: "", usage: nil, harnessSessionID: "", completed: false, err: nil, context: 0, contextRelative: false},
+		harness: harness, p: parsed{items: []Item{}, result: "", usage: nil, harnessSessionID: "", completed: false, err: nil, context: 0, contextRelative: false, init: nil},
 		t: tools{p: nil, index: map[string]int{}}, now: time.Now, sink: sink, partial: nil, skip: false, emitted: 0, open: nil,
-		onSessionID: nil, reportedID: "",
+		onSessionID: nil, reportedID: "", onInit: nil,
 	}
 	lp.t.p = &lp.p
 	return lp
@@ -140,6 +149,10 @@ func (lp *lineParser) feed(line []byte) {
 		lp.reportedID = lp.p.harnessSessionID
 		lp.onSessionID(lp.reportedID)
 	}
+	if lp.onInit != nil && lp.p.init != nil {
+		lp.onInit(lp.p.init.Tools, lp.p.init.Version)
+		lp.onInit = nil
+	}
 	lp.emit()
 }
 
@@ -171,9 +184,12 @@ func (lp *lineParser) emit() {
 }
 
 type claudeEvent struct {
-	Type            string `json:"type"`
-	SessionID       string `json:"session_id"`
-	ParentToolUseID string `json:"parent_tool_use_id"`
+	Type            string   `json:"type"`
+	Subtype         string   `json:"subtype"`
+	Tools           []string `json:"tools"`
+	Version         string   `json:"claude_code_version"`
+	SessionID       string   `json:"session_id"`
+	ParentToolUseID string   `json:"parent_tool_use_id"`
 	Message         struct {
 		Content json.RawMessage `json:"content"`
 		Usage   *claudeUsage    `json:"usage"`
@@ -218,6 +234,9 @@ func parseClaude(at time.Time, line []byte, p *parsed, t tools) {
 	subagent := event.ParentToolUseID
 	if subagent != "" {
 		defer markParent(p, len(p.items), subagent)
+	}
+	if event.Type == "system" && event.Subtype == "init" && p.init == nil {
+		p.init = &claudeInit{Tools: event.Tools, Version: event.Version}
 	}
 	var blocks []claudeBlock
 	if event.Type == "assistant" || event.Type == "user" {
