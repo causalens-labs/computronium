@@ -43,10 +43,10 @@ type CustomModel struct {
 	MaxTokens     int64  `json:"max_tokens,omitempty"`
 }
 
-// ForHarness maps m to harness's call: claude runs anthropic models, codex openai ones, and pi and opencode every type, the
-// built-in ones as provider/id and openai-compatible through a CustomProvider. The effort param is the harness's effort and
-// other params are ignored, and any other pair is tried as claude's or pi's would be, so a harness tries rather than fails.
-func ForHarness(harness string, m Model) (Invocation, error) {
+// NativeInvocation is m's call on a harness that takes the provider's model ids as they are (claude for anthropic, codex for
+// openai): its id, and its effort param as the effort, other params ignored. Another provider's model is passed the same, so
+// a harness tries rather than fails.
+func NativeInvocation(m Model) (Invocation, error) {
 	invocation := Invocation{Model: m.ID, Effort: "", Env: map[string]string{}, Provider: nil}
 	if err := m.Validate(nil); err != nil {
 		return invocation, err
@@ -57,8 +57,15 @@ func ForHarness(harness string, m Model) (Invocation, error) {
 	if effort, ok := m.Params[ParamEffort].(string); ok {
 		invocation.Effort = effort
 	}
-	if harness == HarnessClaude || harness == HarnessCodex {
-		return invocation, nil
+	return invocation, nil
+}
+
+// ProviderInvocation is m's call on a harness that runs every provider type (pi, opencode): a built-in type's model as
+// provider/id, and an openai-compatible one through a CustomProvider, as CustomProviderName/id.
+func ProviderInvocation(m Model) (Invocation, error) {
+	invocation, err := NativeInvocation(m)
+	if err != nil {
+		return invocation, err
 	}
 	if m.ModelProvider.Type != TypeOpenAICompatible {
 		invocation.Model = m.ModelProvider.Type + "/" + m.ID
@@ -69,10 +76,6 @@ func ForHarness(harness string, m Model) (Invocation, error) {
 	invocation.Provider = &CustomProvider{
 		Name: CustomProviderName, BaseURL: extra.BaseURL, API: "openai-completions", APIKey: "$" + extra.APIKeyEnv, Compat: extra.Compat, Headers: extra.Headers,
 		Models: []CustomModel{{ID: m.ID, ContextWindow: extra.ContextWindow, MaxTokens: extra.MaxTokens}},
-	}
-	if harness == HarnessPi {
-		// A private endpoint's CA is in the system store, which node ignores without it.
-		invocation.Env["NODE_USE_SYSTEM_CA"] = "1"
 	}
 	return invocation, nil
 }

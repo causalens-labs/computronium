@@ -19,15 +19,21 @@ compc self remove-integration github -m "The user moved to GitLab"   # drops it 
 1. One in `compc integrations list` fits: add it. Granting its pieces needs a developer, so the revision stays
    proposed: tell the user. `needs_setup`: relay what `compc integrations get SLUG` says.
 2. None fits: `compc integrations templates search WORDS` finds the template for the service, `compc integrations
-   templates get REF` shows what it creates and its steps. Tell the user, in plain words: "In Computronium, Develop,
+   templates get REF` shows what it creates and its wizard pages. Tell the user, in plain words: "In Computronium, Develop,
    Integrations, New integration, pick NAME". No template: "New integration, Custom", naming the keys and hosts the
    capability needs.
-3. With the developer role you may create it yourself: `compc integrations create SLUG --template REF`. Keys you have
-   no value for are created unset, so tell the user which keys to set (the integration's page, or `compc secrets set`)
-   and that MCP connections need a human developer's Connect.
-4. Then `compc self add-integration SLUG -m "WHY"`.
+3. With the developer role you may prepare it yourself, secrets left to a person:
+   `compc integrations create SLUG --template REF`. Set only public values you know (`--public KEY=VALUE`, e.g. a
+   region); secret keys are created unset. To change what the template sets (scopes, hosts, default values,
+   description), print its body, edit it, create from the edit: `compc integrations create SLUG --template REF
+   --dry-run > body.json`, then `compc integrations create SLUG --file body.json`. Unset keys show as `null`.
+4. Hand over the rest: tell the user to open Computronium, Develop, Integrations, SLUG, paste the value of each unset
+   key you name, and press Connect on each MCP connection (the first Connect asks for the OAuth app's client ID and
+   secret). Wait for them; `compc integrations get SLUG` shows `ready` once done.
+5. Then `compc self add-integration SLUG -m "WHY"`.
 
-Never ask for a value in the thread.
+Never ask for a secret value in the thread or take one to set with `--set` or `compc secrets set`: a person pastes it
+in Computronium. Those commands are for values you already hold in a file, e.g. a key you generated.
 
 `worker.yaml`'s `integrations` lists your tenant's integration slugs. The save that adds one adds its capabilities the
 config lacks (at any tag), after the dependencies they lack. The save that removes one drops them unless another
@@ -82,17 +88,21 @@ compc integrations delete github
 
 ## Templates
 
-A template is what an integration of a kind creates and the steps telling a person where to get each value. The
+A template is what an integration of a kind creates and the wizard pages telling a person where to get each value. The
 platform's come from the repo's `assets/<brick>/integrations/<slug>.json`; developers push their tenant's.
 
 ```
 compc integrations templates list
-compc integrations templates get github      # JSON: name, description, capabilities, secrets, mcp_connections, inbound_connectors, steps
+compc integrations templates get github      # JSON: name, description, capabilities, secrets, mcp_connections, inbound_connectors, version, pages
 compc integrations templates push my_api.json
 ```
 
-A step is `{"markdown": ...}` or a field `{"key", "label", "help", "pattern", "optional", "generate", "default",
-"multiline"}` for a key one of its secrets declares. `default` prefills the wizard and is what `create` sets when the
-key is not given, e.g. a region or a mail server; it must match `pattern`. `multiline` shows a text area for a file's
-content, e.g. a JSON key, stored as typed. Steps say the vendor's exact console path, the least scopes the work needs,
-and the pitfalls (org approval, expiry, billing). `assets/integrations/integrations/github.json` is the example.
+A template has `"version": 2` and `pages`: each page `{"title", "elements"}` is one wizard screen. An element is
+`{"markdown": ...}`, an input `{"input": KEY, "label", "help", "pattern", "optional", "generate", "default",
+"multiline"}` for a key one of its secrets declares, or `{"mcp": INDEX, "presets": [{"label", "scopes"}]}` showing an MCP
+connection's scopes and server URL; one on no page shows under the review's Advanced. `default` prefills the wizard and
+is what `create` sets when the key is not given, e.g. a region or a mail server; it must match `pattern`. `multiline`
+shows a text area for a file's content, e.g. a JSON key, stored as typed. Keep each page short: the vendor's exact
+console path, the least scopes the work needs, and the pitfalls (org approval, expiry, billing).
+`assets/integrations/integrations/github.json` and `slack.json` (scope presets) are the examples. Old version 1 files
+with `steps` are upgraded to pages on push.

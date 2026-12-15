@@ -1,5 +1,5 @@
-// Package harness runs claude, codex, pi and opencode turns as foreground child processes and keeps their sessions on disk.
-// pi's docs ship in its npm package (docs/), opencode's in its repo (services/site/src/docs/content/).
+// Package harness runs turns of agent harness CLIs (Harnesses, each a driver) as foreground child processes and keeps their
+// sessions on disk.
 package harness
 
 import (
@@ -20,9 +20,6 @@ const (
 	StatusCancelled Status = "cancelled"
 	StatusTimedOut  Status = "timed_out"
 )
-
-// Harnesses names the supported harness CLIs.
-var Harnesses = []string{"claude", "codex", "pi", "opencode", "test"}
 
 // Errors the CLI maps to distinct exit codes.
 var (

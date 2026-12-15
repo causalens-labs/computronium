@@ -42,6 +42,7 @@ Exit codes:
   4  session busy (another run holds it)
   5  harness failure (binary missing, or the turn failed for a non-retriable reason)
   6  turn timed out
+  7  run rejected by --rejection-check (its turn records the reply, see run -h); the harness did not run
   75 turn failed transiently (rate limit, overload, server or transport error): retry later
 
 ` + envconfig.Help[config]()
@@ -160,20 +161,24 @@ func newRoot() *cobra.Command {
 		manager = harness.Manager{
 			Limits:    &harness.Limits{Inactivity: cfg.Inactivity, Runtime: cfg.Runtime},
 			Store:     harness.Store{Dir: cfg.Dir},
-			Bins:      map[string]string{"claude": cfg.Claude, "codex": cfg.Codex, "pi": cfg.Pi, "opencode": cfg.Opencode, "test": self},
+			Bins:      harnessBins(cfg, self),
 			Self:      self,
 			ClaudeDir: cfg.ClaudeDir, CodexDir: cfg.CodexDir, SkillsDir: cfg.SkillsDir, CapabilitiesDir: cfg.CapabilitiesDir,
-			// Codex scans ~/.agents/skills, not CODEX_HOME; pi and opencode also scan it, so their sessions get exactly their skills there too.
-			SkillLinks: map[string]string{
-				"claude": filepath.Join(cfg.ClaudeDir, "skills"), "codex": filepath.Join(home, ".agents", "skills"),
-				"pi": filepath.Join(home, ".agents", "skills"), "opencode": filepath.Join(home, ".agents", "skills"),
-			},
-			Logger: slog.New(slog.NewJSONHandler(os.Stderr, nil)),
+			SkillLinks: nil,
+			Logger:     slog.New(slog.NewJSONHandler(os.Stderr, nil)),
 		}
+		manager.SkillLinks = manager.DefaultSkillLinks(home)
 		return nil
 	}
 	root.AddCommand(runCommand(&manager, &cfg), updatesHookCommand(&manager), testHarnessCommand(), decideCommand(&cfg))
 	return root
+}
+
+// harnessBins maps each harness to its executable: cfg's, or this executable for the test harness.
+func harnessBins(cfg config, self string) map[string]string {
+	return map[string]string{
+		"claude": cfg.Claude, "codex": cfg.Codex, "pi": cfg.Pi, "opencode": cfg.Opencode, harness.TestHarness: self,
+	}
 }
 
 func runCommand(manager *harness.Manager, cfg *config) *cobra.Command {
@@ -184,9 +189,11 @@ func runCommand(manager *harness.Manager, cfg *config) *cobra.Command {
 	var cleanup, template, resumeLatest, upload bool
 	var timeout time.Duration
 	var reject rejection
-	var rejectionFile string
+	var rejectionFile, rejectionContext string
+	// rejected is the run's rejection, set by its gate.
+	var rejected *harness.Rejection
 	cmd := &cobra.Command{
-		Use:   "run [--harness NAME] --model MODEL [--models FILE] [--skills SLUG|PATH,...] [--capability-skills] [--capability-mcp] [--mcp-servers CMD] [--lean [--no-tools]] [--effort LEVEL] [--max-tokens N] [--file PATH [--cleanup]] [--template] [--resume ID | --resume-latest [--resume-max-context TOKENS] [--resume-max-age DURATION] [--resume-message TEXT]] [--updates CMD [--updates-interval D] [--updates-max-turns N]] [--check CMD [--check-max-turns N] [--check-failed CMD]] [--rejection-check FILE] [MESSAGE|-]",
+		Use:   "run [--harness NAME] --model MODEL [--models FILE] [--skills SLUG|PATH,...] [--capability-skills] [--capability-mcp] [--mcp-servers CMD] [--lean [--no-tools]] [--effort LEVEL] [--max-tokens N] [--file PATH [--cleanup]] [--template] [--resume ID | --resume-latest [--resume-max-context TOKENS] [--resume-max-age DURATION] [--resume-message TEXT]] [--updates CMD [--updates-interval D] [--updates-max-turns N]] [--check CMD [--check-max-turns N] [--check-failed CMD]] [--rejection-check FILE [--rejection-context CMD]] [MESSAGE|-]",
 		Args:  cobra.MaximumNArgs(1),
 		Short: "Run one turn in the foreground and print the session (with its id) when it ends",
 		Long: `Run a turn with a positional message (or - for stdin), or --file PATH, and print the session as JSON when it ends.
@@ -299,21 +306,27 @@ failed, cancelled or timed out turn.
   model: decide                                    # the decision model's key in --models, default its only one
 The decision model gets the question about the conversation so far, the session's user messages and assistant replies
 (plus tool calls and results with transcript: full) and the run's message (after --template and --resume-message) as plain
-text, cut from the start to about 200k tokens. P(yes) above threshold rejects the run. The callback then runs with
+text, cut from the start to about 200k tokens. --rejection-context CMD replaces that text with CMD's stdout, cut likewise
+and with no message appended (it is expected to hold the new message already, e.g. a lane's trailing transcript); CMD runs
+like the callback but with empty stdin, and a CMD that fails, exits non-zero, times out or prints nothing fails the check.
+P(yes) above threshold rejects the run. The callback then runs with
 /bin/sh -c in the session's cwd, the same text on stdin, the run's env plus HARNESS_SESSION_ID and HARNESS_MODELS
 (--models, which harness decide defaults to), for at most 60s: exit 0 allows the run, exit 1 rejects it, its trimmed
 stderr (else reply) being the reply. A rejected run never starts the harness: its turn records the message, a system message saying why and the reply, which prints and uploads as the turn's
-assistant message, and the run exits 0 with no --updates or --check turns. The harness's own conversation
+assistant message, and the run exits 7 with no --updates or --check turns (error JSON code rejected, or
+rejection_check_failed when the check failed). With --upload-to-compc a rejected run also posts a rejected element
+whose text is the note, the reason, which closes the lane's thread; a failed check posts none. The harness's own conversation
 never gets the turn, so later turns' model does not see it, and --resume-latest passes over a session whose turns were
 all rejected. A check that fails rejects too, with a reply saying so: an unreadable or invalid FILE, no --models, a
 model: that is not a decision model of --models (or no model: when --models has none or several), an API error, a
-timeout, or a callback that cannot run or exits other than 0 or 1 (127 for a typo, 2 for a failed harness decide). Its
+timeout, a failing --rejection-context, or a callback that cannot run or exits other than 0 or 1 (127 for a typo, 2 for a failed harness decide). Its
 error, the callback's stderr included, goes only to stderr and the turn's system message. A google provider's decision
 model is called on the Gemini Decisions API with GEMINI_API_KEY, an openai-compatible one on {base_url}/systemone with
 its api_key_env, read from the run's env. With --resume ID, --models is allowed with --rejection-check, for its model. A JSON log line on stderr gives the check's p_yes, latency and reason;
 harness decide asks a question on its own, e.g. as the callback, or several typed ones as JSON with --questions FILE. The check is a filter, not a security boundary: whoever can edit FILE, or
 the harness binary, can drop it.
-  harness run --models models.json --model default --rejection-check rejection_check.yaml "$message"`,
+  harness run --models models.json --model default --rejection-check rejection_check.yaml "$message"
+  harness run ... --rejection-check rejection_check.yaml --rejection-context "compc lanes transcript --no-tools --max-bytes 100000"`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cleanup && inputFile == "" {
 				return errors.New("--cleanup requires --file")
@@ -415,10 +428,19 @@ the harness binary, can drop it.
 				if models != "" {
 					reject.models, _ = filepath.Abs(models) //nolint:errcheck // a relative path fails only without a cwd, as the run does.
 				}
-				request.Gate = reject.gate
+				reject.contextCmd = rejectionContext
+				request.Gate = func(ctx context.Context, s harness.Session, message string) *harness.Rejection {
+					rejected = reject.gate(ctx, s, message)
+					return rejected
+				}
+			} else if rejectionContext != "" {
+				return errors.New("--rejection-context requires --rejection-check")
 			}
 			session, err := manager.Run(ctx, request, hooks)
 			cause := context.Cause(ctx)
+			if rejected != nil && !rejected.Failed && up != nil && session.ID != "" {
+				up.rejected(rejected.Note)
+			}
 			if upErr := up.wait(); upErr != nil {
 				warnLine(cmd.ErrOrStderr(), "upload_incomplete", upErr)
 			}
@@ -439,6 +461,9 @@ the harness binary, can drop it.
 			outcomeErr := turnOutcome(session, cause)
 			if cleanup && outcomeErr == nil {
 				cleanupInput(cmd.ErrOrStderr(), inputFile)
+			}
+			if outcomeErr == nil && rejected != nil {
+				return rejectedError(session, *rejected)
 			}
 			return outcomeErr
 		},
@@ -462,8 +487,9 @@ the harness binary, can drop it.
 	cmd.Flags().IntVar(&check.MaxTurns, "check-max-turns", 3, "with --check, the most extra turns a run takes for a failing check")
 	cmd.Flags().StringVar(&check.Failed, "check-failed", "", "with --check, shell command run once when the check still fails after --check-max-turns, the last output on stdin")
 	cmd.Flags().StringVar(&rejectionFile, "rejection-check", "", "YAML file of a yes/no question the decision model answers about the conversation before the run, rejecting it on yes (see above)")
+	cmd.Flags().StringVar(&rejectionContext, "rejection-context", "", "with --rejection-check, shell command whose stdout is the conversation the check reads instead of the session's (see above)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 0, "cancel the run, with any --updates turns, after this long (default: the runtime limit applies)")
-	cmd.Flags().StringVar(&request.Harness, "harness", "", "claude, codex, pi, opencode or test (required for a new session, unless --models gives the model's or the provider's native one; empty is unset)")
+	cmd.Flags().StringVar(&request.Harness, "harness", "", harness.HarnessList+" (required for a new session, unless --models gives the model's or the provider's native one; empty is unset)")
 	cmd.Flags().StringVar(&request.Model, "model", "", "a key of --models, else a model passed to the harness as is (required for a new session)")
 	cmd.Flags().StringVar(&models, "models", "", "JSON file of models by key (a worker's models.json) that --model picks from (new sessions)")
 	cmd.Flags().StringVar(&request.SystemPrompt, "system-prompt", "", "instructions appended to the harness system prompt (with --lean, replacing it)")
@@ -532,6 +558,15 @@ func turnOutcome(session harness.Session, cause error) error {
 		return exitError{code: code, name: "", err: fmt.Errorf("session %s failed: %s", session.ID, session.Error.Message), session: &session, quiet: false}
 	}
 	return nil
+}
+
+// rejectedError exits 7 for a rejected run: code rejected for a verdict, rejection_check_failed for a check that failed.
+func rejectedError(session harness.Session, r harness.Rejection) error {
+	name := "rejected"
+	if r.Failed {
+		name = "rejection_check_failed"
+	}
+	return exitError{code: 7, name: name, err: fmt.Errorf("session %s run rejected: %s", session.ID, r.Note), session: &session, quiet: false}
 }
 
 func readMessage(stdin io.Reader, arg string) (string, error) {

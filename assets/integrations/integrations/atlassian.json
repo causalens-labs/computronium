@@ -1,0 +1,28 @@
+{
+  "name": "Atlassian (MCP)",
+  "description": "Atlassian's Rovo MCP server: search, read and edit Jira issues and Confluence pages as the user who connects it.",
+  "mcp_connections": [
+    {
+      "server_url": "https://mcp.atlassian.com/v2/mcp"
+    }
+  ],
+  "version": 2,
+  "pages": [
+    {
+      "title": "Allow Computronium's domain",
+      "elements": [
+        {
+          "markdown": "Atlassian registers the OAuth client itself, but only for allowed domains. An organization admin opens Atlassian Administration, **Connectors**, **Atlassian MCP server**, **Add domain** (older admin pages: **Rovo**, **Rovo MCP server**, **Domain settings**) and adds Computronium's address as a pattern with its protocol, e.g. `https://compc.example.com/**` for the host of `COMPC_PUBLIC_URL`. Without it the consent screen appears but the connection fails.\n\nAn IP allowlist on the Atlassian organization must include Computronium's egress IP: it makes the MCP calls."
+        }
+      ]
+    },
+    {
+      "title": "Connect",
+      "elements": [
+        {
+          "markdown": "Nothing to paste. After creating the integration, press Connect on its page and log in to Atlassian as the user the worker acts as. It gets that user's access, so use a dedicated user for shared work. It sees the Jira projects and Confluence spaces that user sees."
+        }
+      ]
+    }
+  ]
+}

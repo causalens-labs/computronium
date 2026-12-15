@@ -11,9 +11,11 @@ import (
 type Gate func(ctx context.Context, session Session, message string) *Rejection
 
 // Rejection is a run a Gate turned down: Reply is its turn's assistant message and Note its system message, saying why.
+// Failed marks a check that could not decide and so failed closed, rather than a verdict.
 type Rejection struct {
-	Reply string
-	Note  string
+	Reply  string
+	Note   string
+	Failed bool
 }
 
 // rejectTurn records a succeeded turn of the message, r's note and r's reply without running the harness; the caller

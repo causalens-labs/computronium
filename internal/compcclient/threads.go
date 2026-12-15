@@ -29,6 +29,11 @@ func (c *Client) ArchiveThread(ctx context.Context, tenant, worker string, threa
 	return call[Thread](ctx, c, http.MethodPost, apiPath("tenants", tenant, "workers", worker, "threads", strconv.Itoa(int(thread)), op), nil)
 }
 
+// ReopenThread reopens a thread of worker's board its rejection check closed.
+func (c *Client) ReopenThread(ctx context.Context, tenant, worker string, thread int32) (Thread, error) {
+	return call[Thread](ctx, c, http.MethodPost, apiPath("tenants", tenant, "workers", worker, "threads", strconv.Itoa(int(thread)), "reopen"), nil)
+}
+
 // DeleteThread deletes a thread of worker's board for good, with its run, VM, buckets and messages.
 func (c *Client) DeleteThread(ctx context.Context, tenant, worker string, thread int32) error {
 	return c.do(ctx, http.MethodDelete, apiPath("tenants", tenant, "workers", worker, "threads", strconv.Itoa(int(thread))), nil, nil)

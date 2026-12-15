@@ -64,7 +64,8 @@ The files, cheapest change first:
 
 - `sop.env`: knobs the run reads, `KEY=value` lines, the value literal (no quotes). `MODEL` (the default model's
   `models.json` key) changes with `compc self set-model` and `default-model`. `RESUME_MAX_AGE`, `RESUME_MAX_CONTEXT`
-  and `TRANSCRIPT_MAX_BYTES` size what each run sees. `TINY_MODEL`, a `models.json` key set with
+  and `TRANSCRIPT_MAX_BYTES` size what each run sees, `REJECTION_CONTEXT_MAX_BYTES` what a
+  [rejection check](rejection_check.md) reads. `TINY_MODEL`, a `models.json` key set with
   `compc self tiny-model KEY`, names threads and sets each lane's summary (`compc lanes auto-title` and `auto-summarize`
   in run.sh); empty, neither happens. Yours holds only the keys you change; the defaults' others still apply. Prefer
   a value here over any other edit. Never a secret: keys ending `_KEY`,
@@ -126,8 +127,8 @@ compc self push -m "Skill: the weekly ops report"   # a revision like any other 
 ## Personas and lane env
 
 A lane's env overrides `sop.env` keys for that lane's runs. `worker.yaml`'s `lane_env` lists the keys it may override
-and their allowed values (`"*"` is any value). Users pick them per thread with the cog in the thread's header
-(Thread configuration). `PERSONA` picks the prompts: a lane with `PERSONA=reviewer` runs `prompts/*_reviewer.md`. To
+and their allowed values (`"*"` is any value). Users pick them per thread with the cog under the message box
+(Thread settings). `PERSONA` picks the prompts: a lane with `PERSONA=reviewer` runs `prompts/*_reviewer.md`. To
 add a persona:
 
 1. `compc self edit`.

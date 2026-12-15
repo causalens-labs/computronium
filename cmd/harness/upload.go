@@ -55,6 +55,8 @@ type queued struct {
 	end              bool
 	// start, when set, is a new_session element to post instead of item.
 	start *harness.SessionStart
+	// rejected, when set, is a rejected element's text, the reason, to post instead of item.
+	rejected *string
 }
 
 // startedCall is a tool call posted at its start: its element's key, and its input, which its result comes without.
@@ -108,13 +110,20 @@ func (u *uploader) event(item harness.Item) {
 	default:
 		return
 	}
-	u.push(queued{key: key, item: item, harnessSessionID: u.harnessSessionID, end: end, start: nil})
+	u.push(queued{key: key, item: item, harnessSessionID: u.harnessSessionID, end: end, start: nil, rejected: nil})
 }
 
 // newSession is harness.Hooks.NewSession: it queues a new_session element ahead of the conversation's first items.
 func (u *uploader) newSession(start harness.SessionStart) {
 	var none harness.Item
-	u.push(queued{key: uuid.Must(uuid.NewV7()).String(), item: none, harnessSessionID: u.harnessSessionID, end: false, start: &start})
+	u.push(queued{key: uuid.Must(uuid.NewV7()).String(), item: none, harnessSessionID: u.harnessSessionID, end: false, start: &start, rejected: nil})
+}
+
+// rejected queues a rejected element whose text is reason, after the rejected turn's reply: Computronium closes the
+// lane's thread on it.
+func (u *uploader) rejected(reason string) {
+	var none harness.Item
+	u.push(queued{key: uuid.Must(uuid.NewV7()).String(), item: none, harnessSessionID: u.harnessSessionID, end: false, start: nil, rejected: &reason})
 }
 
 func (u *uploader) push(q queued) {
@@ -237,6 +246,10 @@ func newSessionElement(s harness.SessionStart, harnessSessionID string) compccli
 func (u *uploader) post(ctx context.Context, q queued) error {
 	if q.start != nil {
 		_, err := u.client.AddLaneElement(ctx, q.key, newSessionElement(*q.start, q.harnessSessionID))
+		return err
+	}
+	if q.rejected != nil {
+		_, err := u.client.AddLaneElement(ctx, q.key, compcclient.AddLaneElementJSONRequestBody{"type": "rejected", "text": *q.rejected})
 		return err
 	}
 	data, err := trace.Marshal(q.item)

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/causalens-labs/computronium/internal/harnessdb/gen"
@@ -73,7 +72,7 @@ func (m Manager) latestResumable(request Request) (head sessionHead, reason stri
 		return head, "mcp servers changed", nil
 	case !h.hasConversation():
 		return head, "no harness conversation", nil
-	case m.transcriptMissing(h):
+	case drivers[h.harness].transcriptMissing(m, h):
 		return head, "transcript missing", nil
 	case request.ResumeMaxContext > 0 && h.contextTokens != nil && *h.contextTokens > request.ResumeMaxContext:
 		return head, fmt.Sprintf("too large: %d context tokens, max %d", *h.contextTokens, request.ResumeMaxContext), nil
@@ -92,22 +91,9 @@ type sessionHead struct {
 	contextTokens                      *int64
 }
 
-// hasConversation mirrors resume: claude, pi and opencode can retry a first turn that died before reporting its conversation.
+// hasConversation mirrors resume: a harness that owns its conversation ID can retry a first turn that died before reporting it.
 func (h sessionHead) hasConversation() bool {
-	return h.harnessSessionID != "" || ownsConversationID(h.harness)
-}
-
-// transcriptMissing is whether the harness's saved conversation is gone, checked only where it is a cheap file lookup (claude).
-func (m Manager) transcriptMissing(h sessionHead) bool {
-	if h.harness != "claude" || m.ClaudeDir == "" {
-		return false
-	}
-	id := h.harnessSessionID
-	if id == "" {
-		id = h.id
-	}
-	_, err := os.Stat(m.claudeTranscriptPath(h.cwd, id)) // #nosec G703 -- id is a stored session id, cwd the session's.
-	return err != nil
+	return h.harnessSessionID != "" || drivers[h.harness].ownsConversationID()
 }
 
 // latestSession is the newest session matching the request's harness and model (those it sets).

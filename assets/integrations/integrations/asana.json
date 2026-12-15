@@ -1,0 +1,28 @@
+{
+  "name": "Asana (MCP)",
+  "description": "Asana's V2 MCP server: search, read, create and update tasks, projects and goals as the user who connects it.",
+  "mcp_connections": [
+    {
+      "server_url": "https://mcp.asana.com/v2/mcp"
+    }
+  ],
+  "version": 2,
+  "pages": [
+    {
+      "title": "Create an MCP app",
+      "elements": [
+        {
+          "markdown": "Asana's MCP server has no dynamic client registration, so it needs an app of yours.\n\n1. In the [developer console](https://app.asana.com/0/my-apps), **Create new app** and choose **MCP app** as its type.\n2. **OAuth**: add the redirect URL `COMPC_PUBLIC_URL/api/oauth/callback` (Connect shows it). It must match exactly.\n3. **Manage distribution**: allow the workspaces that will use the app.\n4. Copy the Client ID and Client Secret from the app's credentials.\n\nThe app sets no scopes: access follows the user's own permissions. On Enterprise+ plans an admin may have to allow the app."
+        }
+      ]
+    },
+    {
+      "title": "Connect",
+      "elements": [
+        {
+          "markdown": "After creating the integration, press Connect on its page. The first time it asks for the app's Client ID and Client Secret. Then log in to Asana as the user the worker acts as. It gets that user's access, so use a dedicated user for shared work."
+        }
+      ]
+    }
+  ]
+}

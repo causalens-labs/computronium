@@ -1,0 +1,20 @@
+{
+  "name": "Notion (MCP)",
+  "description": "Notion's hosted MCP server: search, read, create and edit pages and databases as the user who connects it.",
+  "mcp_connections": [
+    {
+      "server_url": "https://mcp.notion.com/mcp"
+    }
+  ],
+  "version": 2,
+  "pages": [
+    {
+      "title": "Connect",
+      "elements": [
+        {
+          "markdown": "Nothing to paste. After creating the integration, press Connect on its page and log in to Notion as the user the worker acts as. It gets that user's access, so use a dedicated user for shared work. It reaches the pages and databases that user can, in the workspace picked on the consent screen."
+        }
+      ]
+    }
+  ]
+}

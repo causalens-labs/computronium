@@ -16,7 +16,7 @@ compc mcp-connections list                        # status: pending, active or e
 
 Connecting is a browser login, so a developer must open the printed URL and consent: a worker cannot. Relay the URL and
 say who must open it. A provider without dynamic client registration (Slack, GitHub, Asana) needs an app registered
-with it using Computronium's callback URL: the web UI's Connect asks for its client id and secret.
+with it using Computronium's callback URL: the web UI's Connect asks for its client id and secret, once per integration; deleting the integration deletes the app. Tell the user to paste them there, never in the thread: the integration template's wizard pages say how to register the app.
 
 A worker uses the connections of the integrations its revision lists; harness adds each as a remote MCP server. One
 not `active` is a warning, not an error.

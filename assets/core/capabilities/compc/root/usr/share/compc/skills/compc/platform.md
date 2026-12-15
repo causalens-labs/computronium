@@ -2,7 +2,8 @@
 
 For platform admins and developers, not for a lane run. Every command's `--help` has its flags and who may run it.
 The CLI reads `COMPC_URL` and `COMPC_TOKEN` (a personal access token, `cpt_...`). Personal tokens are made in the web
-UI, which compc_service serves at `/`.
+UI, which compc_service serves at `/`, or with `compc login USERNAME`: it prompts for the password in a terminal, or reads
+it from stdin (`compc login admin < password_file > token_file`), and prints a new token.
 
 ## Claim a fresh Computronium
 

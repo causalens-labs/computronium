@@ -1,0 +1,43 @@
+{
+  "name": "Salesforce (MCP)",
+  "description": "Salesforce's hosted MCP server: query, create and update records as the user who connects it.",
+  "mcp_connections": [
+    {
+      "server_url": "https://api.salesforce.com/platform/mcp/v1/platform/sobject-all",
+      "scopes": [
+        "mcp_api",
+        "refresh_token"
+      ]
+    }
+  ],
+  "version": 2,
+  "pages": [
+    {
+      "title": "Turn the server on",
+      "elements": [
+        {
+          "markdown": "Hosted MCP servers need Enterprise Edition or above, and each is off until an admin turns it on: Setup, **API Catalog**, **MCP Servers**, then activate `sobject-all`. It can take two minutes.\n\nThe Server URL below picks the server and org: `sobject-reads` instead of `sobject-all` for read-only, `/v1/sandbox/platform/...` for a sandbox, or `/v1/d/MYDOMAIN/platform/...` for a My Domain org."
+        },
+        {
+          "mcp": 0
+        }
+      ]
+    },
+    {
+      "title": "Create an External Client App",
+      "elements": [
+        {
+          "markdown": "Salesforce has no dynamic client registration and refuses classic Connected Apps.\n\n1. Setup, **External Client App Manager**, **New External Client App**.\n2. Enable OAuth, set the callback URL `COMPC_PUBLIC_URL/api/oauth/callback` (Connect shows it), and add the scopes `mcp_api` and `refresh_token` only (not `api`).\n3. Under security settings, require PKCE, require the secret for the web server flow, and turn on **Issue JWT-based access tokens for named users**.\n4. Copy the Consumer Key and Consumer Secret: they are the Client ID and Client Secret.\n\nApp changes can take up to 30 minutes to apply. If Salesforce answers \"You can't add the MCP OAuth scope to this external client app\", the org needs the app created another way: newer orgs reportedly register agents in the **Headless Toolkit App**, which creates the External Client App for you."
+        }
+      ]
+    },
+    {
+      "title": "Connect",
+      "elements": [
+        {
+          "markdown": "After creating the integration, press Connect on its page. The first time it asks for the app's Client ID and Client Secret. Then log in to Salesforce as the user the worker acts as. It gets that user's access, so use a dedicated user for shared work. Each tool call counts against the org's daily API limit."
+        }
+      ]
+    }
+  ]
+}

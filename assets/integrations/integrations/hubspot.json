@@ -1,0 +1,28 @@
+{
+  "name": "HubSpot (MCP)",
+  "description": "HubSpot's hosted MCP server: read and write CRM records (contacts, companies, deals, tickets, activities) as the user who connects it.",
+  "mcp_connections": [
+    {
+      "server_url": "https://mcp.hubspot.com/"
+    }
+  ],
+  "version": 2,
+  "pages": [
+    {
+      "title": "Create an MCP connector",
+      "elements": [
+        {
+          "markdown": "HubSpot's MCP server needs a user login: private app and service keys are refused. Try it in a test or sandbox account first.\n\n1. In HubSpot: **Development**, **MCP Connectors**, **Create MCP connector**.\n2. Name it and add the redirect URL `COMPC_PUBLIC_URL/api/oauth/callback` (Connect shows it). It must match exactly.\n3. Create, then copy the Client ID and Client Secret from the connector's page.\n\nThe connector sets no scopes: they come from the server's tools and what the user approves on the consent screen."
+        }
+      ]
+    },
+    {
+      "title": "Connect",
+      "elements": [
+        {
+          "markdown": "After creating the integration, press Connect on its page. The first time it asks for the connector's Client ID and Client Secret. Then log in to HubSpot as the user the worker acts as: it gets that user's permissions on records, so use a dedicated user for shared work.\n\nWhen HubSpot adds tools needing new scopes, press Reconnect. A portal with sensitive data on blocks activities (calls, emails, meetings, notes, tasks) through MCP."
+        }
+      ]
+    }
+  ]
+}

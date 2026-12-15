@@ -1,0 +1,20 @@
+{
+  "name": "Sentry (MCP)",
+  "description": "Sentry's hosted MCP server: search issues, events, traces and releases, and update issues, as the user who connects it.",
+  "mcp_connections": [
+    {
+      "server_url": "https://mcp.sentry.dev/mcp"
+    }
+  ],
+  "version": 2,
+  "pages": [
+    {
+      "title": "Connect",
+      "elements": [
+        {
+          "markdown": "Nothing to paste. After creating the integration, press Connect on its page and log in to Sentry as the user the worker acts as. It gets that user's access, so use a dedicated user for shared work. The consent screen picks the organization and which tool groups the worker gets.\n\nTo keep the worker to one organization or project, change the Server URL under Advanced on the Review screen to `https://mcp.sentry.dev/mcp/ORG` or `https://mcp.sentry.dev/mcp/ORG/PROJECT`."
+        }
+      ]
+    }
+  ]
+}

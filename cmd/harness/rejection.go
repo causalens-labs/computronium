@@ -39,6 +39,8 @@ const (
 	transcriptLimit = 700_000
 	// partLimit caps the runes of a callback's stderr that become the reply, and of each tool call or result in a transcript.
 	partLimit = 4000
+	// questionNoteLimit caps the runes of the question a verdict's note quotes.
+	questionNoteLimit = 200
 )
 
 // A rejectionCheck's Transcript values.
@@ -97,22 +99,30 @@ type rejection struct {
 	// client asks the question; err is why there is none (a bad file or no decision model), which fails the check.
 	client *decision.Client
 	err    error
+	// contextCmd is --rejection-context: a shell command whose stdout is the conversation, instead of the session's.
+	contextCmd string
 	// models is --models as an absolute path, which the callback gets as HARNESS_MODELS.
 	models string
 	logger *slog.Logger
 	stderr io.Writer
 }
 
-// gate is the run's harness.Gate. Any failure of the check or the callback rejects the run (fails closed).
+// gate is the run's harness.Gate; any failure of the check or the callback rejects the run (fails closed).
 func (r rejection) gate(ctx context.Context, session harness.Session, message string) *harness.Rejection {
-	input := transcript(session, message, r.check.Transcript == transcriptFull)
 	start := time.Now()
-	p, err := askDecision(ctx, r.client, r.err, r.check.Question, input)
-	ms := time.Since(start).Milliseconds()
-	if err != nil {
-		r.logger.Error("rejection check failed, rejecting", "error", err.Error(), "latency_ms", ms)
-		return &harness.Rejection{Reply: checkFailedText, Note: "--rejection-check failed, so the run was rejected: " + err.Error()}
+	input, err := r.input(ctx, session, message)
+	if err == nil {
+		var p float64
+		if p, err = askDecision(ctx, r.client, r.err, r.check.Question, input); err == nil {
+			return r.decided(ctx, session, input, p, time.Since(start).Milliseconds())
+		}
 	}
+	r.logger.Error("rejection check failed, rejecting", "error", err.Error(), "latency_ms", time.Since(start).Milliseconds())
+	return &harness.Rejection{Reply: checkFailedText, Note: "--rejection-check failed, so the run was rejected: " + err.Error(), Failed: true}
+}
+
+// decided rejects the run when p, P(yes), is above the threshold, else leaves it to the callback.
+func (r rejection) decided(ctx context.Context, session harness.Session, input string, p float64, ms int64) *harness.Rejection {
 	threshold := *r.check.Threshold
 	rejected, side := p > threshold, "at or below"
 	if rejected {
@@ -121,20 +131,52 @@ func (r rejection) gate(ctx context.Context, session harness.Session, message st
 	reason := fmt.Sprintf("p_yes %.3f %s threshold %g", p, side, threshold)
 	r.logger.Info("rejection check", "p_yes", p, "threshold", threshold, "latency_ms", ms, "rejected", rejected, "reason", reason)
 	if rejected {
-		return &harness.Rejection{Reply: r.check.Reply, Note: fmt.Sprintf("rejected by --rejection-check: %s (%dms)", reason, ms)}
+		note := fmt.Sprintf("rejected by --rejection-check: %s (%dms) on %q", reason, ms, noteQuestion(r.check.Question))
+		return &harness.Rejection{Reply: r.check.Reply, Note: note, Failed: false}
 	}
-	if r.check.Callback != "" {
-		reply, err := runCallback(ctx, r.check.Callback, session.Cwd, session.ID, r.models, input, r.stderr)
-		switch {
-		case err != nil:
-			r.logger.Error("rejection callback failed, rejecting", "error", err.Error())
-			return &harness.Rejection{Reply: checkFailedText, Note: "--rejection-check callback failed, so the run was rejected: " + err.Error()}
-		case reply != nil:
-			r.logger.Info("rejection callback rejected the run", "message", *reply)
-			return &harness.Rejection{Reply: cmp.Or(*reply, r.check.Reply), Note: "rejected by the --rejection-check callback"}
+	if r.check.Callback == "" {
+		return nil
+	}
+	reply, err := runCallback(ctx, r.check.Callback, session.Cwd, session.ID, r.models, input, r.stderr)
+	switch {
+	case err != nil:
+		r.logger.Error("rejection callback failed, rejecting", "error", err.Error())
+		return &harness.Rejection{Reply: checkFailedText, Note: "--rejection-check callback failed, so the run was rejected: " + err.Error(), Failed: true}
+	case reply != nil:
+		r.logger.Info("rejection callback rejected the run", "message", *reply)
+		note := "rejected by the --rejection-check callback"
+		if *reply != "" {
+			note += ": " + *reply
 		}
+		return &harness.Rejection{Reply: cmp.Or(*reply, r.check.Reply), Note: note, Failed: false}
 	}
 	return nil
+}
+
+// noteQuestion is the question's first non-blank line, cut to questionNoteLimit runes, for a rejection's note.
+func noteQuestion(question string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(question), "\n")
+	line = strings.TrimSpace(line)
+	if utf8.RuneCountInString(line) <= questionNoteLimit {
+		return line
+	}
+	return string([]rune(line)[:questionNoteLimit]) + "…"
+}
+
+// input is the conversation the check reads: --rejection-context's stdout when set, else the session's turns and message.
+func (r rejection) input(ctx context.Context, session harness.Session, message string) (string, error) {
+	if r.contextCmd == "" {
+		return transcript(session, message, r.check.Transcript == transcriptFull), nil
+	}
+	var stdout tailBuffer
+	if err := runShell(ctx, r.contextCmd, session.Cwd, session.ID, r.models, "", &stdout, nil); err != nil {
+		return "", fmt.Errorf("--rejection-context: %w", err)
+	}
+	s := stdout.String()
+	if strings.TrimSpace(s) == "" {
+		return "", fmt.Errorf("--rejection-context: %q printed no conversation", r.contextCmd)
+	}
+	return keepEnd(s), nil
 }
 
 // askDecision is P(yes) of question about input; noClient, why there is no client, fails it.
@@ -280,11 +322,26 @@ func decisionClient(path, key string) (*decision.Client, error) {
 // runCallback pipes input to /bin/sh -c cmdline in cwd. Exit 1 rejects, with its trimmed stderr as the reply (nil: exit 0,
 // allowed); any other exit (127 for a typo, 2 for a failed harness decide) is an error carrying the stderr, for the log only.
 func runCallback(ctx context.Context, cmdline, cwd, sessionID, models, input string, stdout io.Writer) (*string, error) {
+	var stderr cappedBuffer
+	err := runShell(ctx, cmdline, cwd, sessionID, models, input, stdout, &stderr)
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+		reply := cut(stderr.String())
+		return &reply, nil
+	}
+	return nil, err
+}
+
+// runShell runs /bin/sh -c cmdline in cwd for at most callbackTimeout, input on stdin and the run's env plus
+// HARNESS_SESSION_ID and HARNESS_MODELS. A non-zero exit is an error wrapping its *exec.ExitError and saying its stderr,
+// which goes to stderr too when set.
+func runShell(ctx context.Context, cmdline, cwd, sessionID, models, input string, stdout io.Writer, stderr *cappedBuffer) error {
 	ctx, cancel := context.WithTimeoutCause(ctx, callbackTimeout, fmt.Errorf("timed out after %s", callbackTimeout))
 	defer cancel()
-	var stderr cappedBuffer
+	if stderr == nil {
+		stderr = new(cappedBuffer)
+	}
 	c := exec.CommandContext(ctx, "/bin/sh", "-c", cmdline) // #nosec G204 -- the run's own command.
-	c.Dir, c.Stdin, c.Stdout, c.Stderr, c.WaitDelay = cwd, strings.NewReader(input), stdout, &stderr, time.Second
+	c.Dir, c.Stdin, c.Stdout, c.Stderr, c.WaitDelay = cwd, strings.NewReader(input), stdout, stderr, time.Second
 	c.Env = append(os.Environ(), "HARNESS_SESSION_ID="+sessionID)
 	if models != "" {
 		c.Env = append(c.Env, "HARNESS_MODELS="+models)
@@ -295,17 +352,12 @@ func runCallback(ctx context.Context, cmdline, cwd, sessionID, models, input str
 	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
 	err := c.Run()
 	if ctx.Err() != nil {
-		return nil, fmt.Errorf("run %q: %w", cmdline, context.Cause(ctx))
+		return fmt.Errorf("run %q: %w", cmdline, context.Cause(ctx))
 	}
-	exit, ok := errors.AsType[*exec.ExitError](err)
-	if ok && exit.ExitCode() == 1 {
-		reply := cut(stderr.String())
-		return &reply, nil
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		return fmt.Errorf("run %q: %w: %s", cmdline, exit, cut(stderr.String()))
 	}
-	if ok {
-		return nil, fmt.Errorf("run %q: %w: %s", cmdline, err, cut(stderr.String()))
-	}
-	return nil, wrapErr("run "+cmdline, err)
+	return wrapErr("run "+cmdline, err)
 }
 
 // cappedBuffer keeps the first 64 KiB written to it.
@@ -317,6 +369,19 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+// tailBuffer keeps at least the last transcriptLimit bytes written to it, the end of a conversation.
+type tailBuffer struct{ b []byte }
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if len(t.b) > 2*transcriptLimit {
+		t.b = append(t.b[:0], t.b[len(t.b)-transcriptLimit-1:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string { return string(t.b) }
 
 // transcript renders the session's conversation and the new message as plain text, cut from the start to transcriptLimit
 // bytes. Tool calls and results are in it only with full.
@@ -344,7 +409,11 @@ func transcript(session harness.Session, message string, full bool) string {
 		}
 	}
 	b.WriteString("User: " + message + "\n")
-	s := b.String()
+	return keepEnd(b.String())
+}
+
+// keepEnd cuts s from the start to transcriptLimit bytes.
+func keepEnd(s string) string {
 	if len(s) > transcriptLimit {
 		s = "[earlier conversation cut]\n" + strings.ToValidUTF8(s[len(s)-transcriptLimit:], "")
 	}

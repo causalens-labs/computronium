@@ -12,10 +12,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/causalens-labs/computronium/internal/modelproviders"
 )
 
 // Updates are a run's lane updates (harness run --updates): Cmd's output reaches the model at tool boundaries, at most once
@@ -78,26 +79,39 @@ func (s Store) writeUpdates(id string, u *Updates) error {
 }
 
 // UpdatesHook is `harness updates-hook`: it checks the session's updates for event (tool or stop) and returns what the hook
-// prints for kind: pi and opencode the raw text, claude and codex PostToolUse JSON; empty when there is nothing to deliver.
-// input is the hook's stdin, read for a claude or codex tool event: a subagent's tool call gets nothing and leaves the
-// updates pending for the main agent, as the pi and opencode hooks skip one.
+// prints for kind, a harness: the raw text for a hookSteer one, PostToolUse JSON for a hookPostToolUse one; empty when there
+// is nothing to deliver. input is the hook's stdin, read for a hookPostToolUse tool event: a subagent's tool call gets
+// nothing and leaves the updates pending for the main agent, as the hookSteer extensions skip one.
 func (m Manager) UpdatesHook(ctx context.Context, id, kind, event string, input io.Reader) (string, error) {
 	id, err := canonical(id)
 	if err != nil {
 		return "", err
 	}
-	if event != "tool" && event != "stop" || !slices.Contains([]string{"pi", "opencode", "claude", "codex"}, kind) {
-		return "", fmt.Errorf("want --kind pi, opencode, claude or codex and --event tool or stop, not %q and %q", kind, event)
+	d, err := lookup(kind)
+	if err != nil || event != "tool" && event != "stop" || d.hook() == hookNone {
+		return "", fmt.Errorf("want --kind %s and --event tool or stop, not %q and %q", hookKinds(), kind, event)
 	}
-	if event == "tool" && (kind == "claude" || kind == "codex") && subagentHookInput(input) {
+	hook := d.hook()
+	if event == "tool" && hook == hookPostToolUse && subagentHookInput(input) {
 		return "", nil
 	}
 	out, err := m.checkUpdates(ctx, id, event == "stop")
-	if err != nil || out == "" || kind == "pi" || kind == "opencode" || event == "stop" {
+	if err != nil || out == "" || hook == hookSteer || event == "stop" {
 		return out, err
 	}
 	data, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": "PostToolUse", "additionalContext": out}})
 	return string(data), wrap("encode hook output", err)
+}
+
+// hookKinds lists the harnesses that run updates-hook, as "a, b or c".
+func hookKinds() string {
+	var kinds []string
+	for _, d := range registry {
+		if d.hook() != hookNone {
+			kinds = append(kinds, d.name())
+		}
+	}
+	return modelproviders.OrList(kinds)
 }
 
 // subagentHookInput reports whether a PostToolUse hook's input JSON is from a subagent's tool call, which claude marks with
@@ -204,7 +218,7 @@ func (m Manager) hookArgv(session Session) []string {
 	return []string{m.Self, "updates-hook", "--session", session.ID, "--kind", session.Harness, "--event", "tool"}
 }
 
-// hookCommand is hookArgv as a shell command, for claude and codex; only the path needs quoting.
+// hookCommand is hookArgv as a shell command, for a PostToolUse hook; only the path needs quoting.
 func (m Manager) hookCommand(session Session) string {
 	argv := m.hookArgv(session)
 	return "'" + strings.ReplaceAll(argv[0], "'", `'\''`) + "' " + strings.Join(argv[1:], " ")
@@ -212,80 +226,3 @@ func (m Manager) hookCommand(session Session) string {
 
 // hookTimeout lets updates-hook outlast its CMD's timeout, so the harness never kills it first.
 const hookTimeout = shellTimeout + 5*time.Second
-
-// claudeUpdatesHooks is the settings hooks key running updates-hook after every tool call.
-func (m Manager) claudeUpdatesHooks(session Session) string {
-	// tomlString quotes it as JSON too.
-	return fmt.Sprintf(`{"PostToolUse":[{"matcher":"*","hooks":[{"type":"command","command":%s,"timeout":%d}]}]}`,
-		tomlString(m.hookCommand(session)), int(hookTimeout.Seconds()))
-}
-
-// codexUpdatesHooks is the --config value of the same hook for codex; additionalContextLimit=0 keeps codex from truncating it.
-func (m Manager) codexUpdatesHooks(session Session) string {
-	return fmt.Sprintf(`hooks.PostToolUse=[{matcher="*",hooks=[{type="command",command=%s,timeout=%d,additionalContextLimit=0}]}]`,
-		tomlString(m.hookCommand(session)), int(hookTimeout.Seconds()))
-}
-
-func (m Manager) piUpdatesPath(id string) string {
-	path, _ := filepath.Abs(filepath.Join(m.Store.sessionDir(id), "updates.ts")) //nolint:errcheck // as promptPath.
-	return path
-}
-
-// writePiUpdates writes the extension pi loads with -e to steer updates-hook's output in after each top-level tool call.
-// pi's own user message_end for the steer is not parsed, so the hook's record is the only one.
-func (m Manager) writePiUpdates(session Session) error {
-	argv, err := json.Marshal(m.hookArgv(session))
-	if err != nil {
-		return fmt.Errorf("encode pi updates hook: %w", err)
-	}
-	source := `// Generated by harness: lane updates at tool boundaries (harness run --updates).
-const [bin, ...args] = ` + string(argv) + `;
-export default function (pi) {
-  pi.on("tool_execution_end", async (event) => {
-    if (event.parentToolCallId) return;
-    // pi.exec reports a signal-killed child as code 0, hence killed.
-    const r = await pi.exec(bin, args, { timeout: ` + strconv.FormatInt(hookTimeout.Milliseconds(), 10) + ` });
-    const out = r.stdout.trim();
-    if (r.code === 0 && !r.killed && out) pi.sendUserMessage(out, { deliverAs: "steer" });
-  });
-}
-`
-	return wrap("write pi updates extension", os.WriteFile(m.piUpdatesPath(session.ID), []byte(source), 0o600)) // #nosec G703 -- session IDs are generated UUIDs.
-}
-
-// opencodeUpdatesPlugin steers updates-hook's output in after each of the run's own top-level tool calls, not Code Mode's
-// nested ones or a subagent's. opencode's stream does not show the steered message, so the hook's record is the only one.
-const opencodeUpdatesPlugin = `// Generated by harness: lane updates at tool boundaries (harness run --updates).
-import { execFile } from "node:child_process"
-import { promisify } from "node:util"
-
-const run = promisify(execFile)
-
-export default {
-  id: "harness-updates",
-  async setup(ctx) {
-    const { argv: [bin, ...args], session, timeout } = ctx.options
-    await ctx.tool.hook("execute.after", async (event) => {
-      if (event.codemode || event.sessionID !== session) return
-      const out = await run(bin, args, { timeout }).then((r) => r.stdout.trim(), () => "")
-      if (out) await ctx.session.prompt({ sessionID: session, text: out, delivery: "steer" }).catch(() => {})
-    })
-  },
-}
-`
-
-// writeOpencodeUpdates writes the plugin dir opencode loads by config and returns its plugins entry.
-func (m Manager) writeOpencodeUpdates(session Session) (map[string]any, error) {
-	dir, err := filepath.Abs(filepath.Join(m.Store.sessionDir(session.ID), "opencode-updates"))
-	if err == nil {
-		err = os.MkdirAll(dir, 0o750)
-	}
-	if err == nil {
-		err = os.WriteFile(filepath.Join(dir, "index.js"), []byte(opencodeUpdatesPlugin), 0o600) // #nosec G703 -- session IDs are generated UUIDs.
-	}
-	if err != nil {
-		return nil, fmt.Errorf("write opencode updates plugin: %w", err)
-	}
-	options := map[string]any{"argv": m.hookArgv(session), "session": opencodeSessionID(session), "timeout": hookTimeout.Milliseconds()}
-	return map[string]any{"package": dir, "options": options}, nil
-}

@@ -1,0 +1,125 @@
+{
+  "name": "Slack (MCP)",
+  "description": "Slack's hosted MCP server: search, read and post as the account that connects it.",
+  "mcp_connections": [
+    {
+      "server_url": "https://mcp.slack.com/mcp",
+      "scopes": [
+        "search:read.public",
+        "search:read.private",
+        "search:read.im",
+        "search:read.mpim",
+        "search:read.files",
+        "search:read.users",
+        "channels:history",
+        "groups:history",
+        "im:history",
+        "mpim:history",
+        "channels:read",
+        "groups:read",
+        "im:read",
+        "mpim:read",
+        "users:read",
+        "users:read.email",
+        "files:read",
+        "reactions:read",
+        "canvases:read",
+        "emoji:read",
+        "lists:read"
+      ]
+    }
+  ],
+  "version": 2,
+  "pages": [
+    {
+      "title": "Create a Slack app",
+      "elements": [
+        {
+          "markdown": "Slack's MCP server needs an app in your workspace.\n\n1. On [api.slack.com/apps](https://api.slack.com/apps), **Create New App**, **From scratch**. Keep it internal: Slack refuses unlisted distributed apps.\n2. Turn on **Model Context Protocol**.\n3. **OAuth & Permissions**: add the redirect URL `COMPC_PUBLIC_URL/api/oauth/callback`.\n4. Install it to the workspace. A workspace admin must approve it.\n5. **Basic Information**: copy the Client ID and Client Secret. Connect asks for them.\n\nNo need to add scopes to the app: the next page picks them."
+        }
+      ]
+    },
+    {
+      "title": "Choose what it can do",
+      "elements": [
+        {
+          "markdown": "The worker acts as the Slack account that connects, limited to these scopes. Pick a preset, then delete any scope you don't want. Leave out DMs and private channels by deleting the `im:*`, `mpim:*` and `groups:*` scopes and `search:read.private`."
+        },
+        {
+          "mcp": 0,
+          "presets": [
+            {
+              "label": "Read only",
+              "scopes": [
+                "search:read.public",
+                "search:read.private",
+                "search:read.im",
+                "search:read.mpim",
+                "search:read.files",
+                "search:read.users",
+                "channels:history",
+                "groups:history",
+                "im:history",
+                "mpim:history",
+                "channels:read",
+                "groups:read",
+                "im:read",
+                "mpim:read",
+                "users:read",
+                "users:read.email",
+                "files:read",
+                "reactions:read",
+                "canvases:read",
+                "emoji:read",
+                "lists:read"
+              ]
+            },
+            {
+              "label": "Read and write",
+              "scopes": [
+                "search:read.public",
+                "search:read.private",
+                "search:read.im",
+                "search:read.mpim",
+                "search:read.files",
+                "search:read.users",
+                "channels:history",
+                "groups:history",
+                "im:history",
+                "mpim:history",
+                "channels:read",
+                "groups:read",
+                "im:read",
+                "mpim:read",
+                "users:read",
+                "users:read.email",
+                "files:read",
+                "reactions:read",
+                "canvases:read",
+                "emoji:read",
+                "lists:read",
+                "chat:write",
+                "reactions:write",
+                "canvases:write",
+                "files:write",
+                "lists:write",
+                "channels:write",
+                "groups:write",
+                "im:write",
+                "mpim:write"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Connect",
+      "elements": [
+        {
+          "markdown": "After creating the integration, press **Connect** on its page and log in to Slack as the account the worker acts as. It sees what that account sees, so use a dedicated account for shared work.\n\nIf the app has an IP allowlist, add Computronium's egress IP: it makes the MCP calls."
+        }
+      ]
+    }
+  ]
+}

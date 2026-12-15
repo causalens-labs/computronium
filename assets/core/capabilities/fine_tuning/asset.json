@@ -1,0 +1,1 @@
+{"name": "Fine-tuning datasets", "description": "Extracts a cleaned fine-tuning dataset (OpenAI, TRL, Axolotl, Together, Gemini or your own format) from workers' lane traces: the fine_tuning skill", "version": "1"}

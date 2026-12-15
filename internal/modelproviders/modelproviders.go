@@ -36,6 +36,10 @@ const (
 	HarnessOpencode = "opencode"
 )
 
+// HarnessNames are the harnesses harness run takes for a model, in the order lists and messages give them; harness's
+// registry of drivers matches it.
+var HarnessNames = []string{HarnessClaude, HarnessCodex, HarnessPi, HarnessOpencode}
+
 // Model class kinds: an llm generates text and runs a harness; a decision model (System One) returns probabilities over
 // options a caller gives and generates no text, so it cannot drive an agent loop.
 const (
@@ -43,7 +47,7 @@ const (
 	KindDecision = "decision"
 )
 
-// ParamEffort is the parameter every harness passes as its reasoning effort, the only one ForHarness maps.
+// ParamEffort is the parameter every harness passes as its reasoning effort, the only one NativeInvocation maps.
 const ParamEffort = "effort"
 
 // Provider is where models come from: a type and, for openai-compatible, its endpoint (CompatibleExtra).
@@ -218,8 +222,8 @@ func (m Model) Validate(class *ModelClass) error {
 	if err := checkKind(m.Kind); err != nil {
 		return fmt.Errorf("model %s: %w", m.ID, err)
 	}
-	if m.Harness != "" && !slices.Contains([]string{HarnessClaude, HarnessCodex, HarnessPi, HarnessOpencode}, m.Harness) {
-		return fmt.Errorf("model %s harness %q is not claude, codex, pi or opencode", m.ID, m.Harness)
+	if m.Harness != "" && !slices.Contains(HarnessNames, m.Harness) {
+		return fmt.Errorf("model %s harness %q is not %s", m.ID, m.Harness, OrList(HarnessNames))
 	}
 	if class != nil {
 		if err := class.Validate(); err != nil {
@@ -267,6 +271,14 @@ func checkKind(kind string) error {
 	return nil
 }
 
+// OrList is "a, b or c".
+func OrList(items []string) string {
+	if len(items) < 2 {
+		return strings.Join(items, "")
+	}
+	return strings.Join(items[:len(items)-1], ", ") + " or " + items[len(items)-1]
+}
+
 // number is value as a float64 when it is a number: float64 when decoded from JSON, an int when set in Go.
 func number(value any) (float64, bool) {
 	switch v := value.(type) {
@@ -304,7 +316,7 @@ func NativeHarness(p Provider) string { return nativeHarnesses[p.Type] }
 // Harnesses are the harnesses that can run a provider's models, the native one first.
 func Harnesses(p Provider) []string {
 	harnesses := []string{}
-	for _, h := range []string{NativeHarness(p), HarnessClaude, HarnessCodex, HarnessPi, HarnessOpencode} {
+	for _, h := range append([]string{NativeHarness(p)}, HarnessNames...) {
 		if _, ok := credentialKeys[p.Type][h]; ok && !slices.Contains(harnesses, h) {
 			harnesses = append(harnesses, h)
 		}

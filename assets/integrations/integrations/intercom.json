@@ -1,0 +1,36 @@
+{
+  "name": "Intercom (MCP)",
+  "description": "Intercom's hosted MCP server: search and read conversations, contacts and companies as the teammate who connects it.",
+  "mcp_connections": [
+    {
+      "server_url": "https://mcp.intercom.com/mcp"
+    }
+  ],
+  "version": 2,
+  "pages": [
+    {
+      "title": "Region",
+      "elements": [
+        {
+          "markdown": "The server URL is for US-hosted workspaces (`app.intercom.com`). For an EU-hosted one (`app.eu.intercom.com`), change the Server URL to `https://mcp.eu.intercom.com/mcp` under Advanced on the Review screen. Australian workspaces are not supported."
+        }
+      ]
+    },
+    {
+      "title": "Get the redirect URL allowlisted",
+      "elements": [
+        {
+          "markdown": "Intercom only lets the login finish for redirect URLs on its allowlist; until then it fails with \"Redirect URI is not allowed\". Before connecting, ask Intercom Customer Support (the Messenger on Intercom's developer docs) to add `COMPC_PUBLIC_URL/api/oauth/callback` (Connect shows it). Include the client's name (Computronium) and what it does with Intercom data, the full redirect URL, whether it is production or test, and your workspace ID. One request covers the US and EU servers. Submitting an app for review in the Developer Hub does not add it."
+        }
+      ]
+    },
+    {
+      "title": "Connect",
+      "elements": [
+        {
+          "markdown": "Nothing to paste. After creating the integration, press Connect on its page and log in to Intercom as the teammate the worker acts as. It gets that teammate's access, so use a dedicated teammate for shared work."
+        }
+      ]
+    }
+  ]
+}

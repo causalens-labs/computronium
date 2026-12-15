@@ -18,8 +18,8 @@ type SessionStart struct {
 	Tools []string
 }
 
-// sessionStart is the session's SessionStart before the harness runs; claude's tools and version come from its init event,
-// the other harnesses' version is not recorded.
+// sessionStart is the session's SessionStart before the harness runs; a harness that reports an init event (driver.reportsInit)
+// gives its tools and version there, the other harnesses' version is not recorded.
 func sessionStart(session Session) SessionStart {
 	var servers []string
 	for _, s := range session.MCPServers {
@@ -31,33 +31,15 @@ func sessionStart(session Session) SessionStart {
 	}
 }
 
-// configuredTools are the tool names harness gives the model of a codex, pi or opencode session; nil for claude, which reports
-// its own. Built-in names are those of the capabilities' pinned versions and may lag a harness update.
+// configuredTools are the tool names harness gives the model of a session whose harness does not report its own (nil for
+// one that does), MCP servers' as SERVER.*. Built-in names are those of the capabilities' pinned versions and may lag a
+// harness update.
 func configuredTools(session Session) []string {
 	if session.NoTools {
 		return []string{}
 	}
-	var tools []string
-	switch session.Harness {
-	case "codex":
-		tools = []string{"shell", "apply_patch", "update_plan", "view_image"}
-		if !session.Lean {
-			tools = append(tools, "web_search")
-		}
-	case "pi":
-		tools = []string{"bash", "read"}
-		if !session.Lean {
-			tools = append(tools, "edit", "write")
-		}
-	case "opencode":
-		tools = []string{"shell", "read"}
-		if !session.Lean {
-			tools = append(tools, "write", "edit", "glob", "grep", "list", "patch", "todowrite", "webfetch", "task")
-		}
-		if !session.Lean || len(session.Skills) > 0 {
-			tools = append(tools, "skill")
-		}
-	default:
+	tools := session.driver().tools(session)
+	if tools == nil {
 		return nil
 	}
 	for _, s := range session.MCPServers {

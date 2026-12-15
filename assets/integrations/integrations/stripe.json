@@ -1,0 +1,28 @@
+{
+  "name": "Stripe (MCP)",
+  "description": "Stripe's hosted MCP server: customers, payments, subscriptions, invoices and refunds as the user who connects it.",
+  "mcp_connections": [
+    {
+      "server_url": "https://mcp.stripe.com"
+    }
+  ],
+  "version": 2,
+  "pages": [
+    {
+      "title": "Allow MCP",
+      "elements": [
+        {
+          "markdown": "An administrator can turn MCP on or off for the account, separately for live mode and sandboxes, under [MCP and CLI access](https://dashboard.stripe.com/settings/mcp-and-cli-access). Try a sandbox first: the tools can create refunds and charges."
+        }
+      ]
+    },
+    {
+      "title": "Connect",
+      "elements": [
+        {
+          "markdown": "Nothing to paste. After creating the integration, press Connect on its page and log in to Stripe as the user the worker acts as. It gets that user's access, so use a dedicated user for shared work. Revoke it under **OAuth sessions** in that user's Stripe settings. Stripe ends the sign-in 14 days after it was made, however often it is used: press Connect again every two weeks."
+        }
+      ]
+    }
+  ]
+}

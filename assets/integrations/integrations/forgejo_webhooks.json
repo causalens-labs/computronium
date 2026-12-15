@@ -6,8 +6,7 @@
       "kind": "env",
       "keys": [
         "SIGNING_SECRET"
-      ],
-      "public_keys": []
+      ]
     }
   ],
   "inbound_connectors": [
@@ -16,18 +15,29 @@
       "secret": 0
     }
   ],
-  "steps": [
+  "version": 2,
+  "pages": [
     {
-      "markdown": "## Signing secret\n\nComputronium checks each delivery's signature with this secret. The sandbox never reads it. Keep the generated value and copy it for the webhook."
+      "title": "Signing secret",
+      "elements": [
+        {
+          "markdown": "Computronium checks each delivery's signature with this secret. The sandbox never reads it. Keep the generated value and copy it for the webhook."
+        },
+        {
+          "input": "SIGNING_SECRET",
+          "label": "Signing secret",
+          "help": "Copy it: Forgejo's webhook needs the same value.",
+          "generate": true
+        }
+      ]
     },
     {
-      "key": "SIGNING_SECRET",
-      "label": "Signing secret",
-      "help": "Copy it: Forgejo's webhook needs the same value.",
-      "generate": true
-    },
-    {
-      "markdown": "## Add the webhook in Forgejo\n\nAfter creating the integration, on the Forgejo repo or org: Settings > Webhooks > Add webhook > Forgejo.\n\n- **Target URL**: the intake URL shown on the integration's page.\n- **HTTP method** POST, **content type** `application/json`.\n- **Secret**: the signing secret above.\n- **Trigger on** the events the workers want. An org webhook serves every repo of the org.\n\nWorkers then subscribe with a connector in their `worker.yaml`."
+      "title": "Add the webhook in Forgejo",
+      "elements": [
+        {
+          "markdown": "After creating the integration, on the Forgejo repo or org: Settings > Webhooks > Add webhook > Forgejo.\n\n- **Target URL**: the intake URL shown on the integration's page.\n- **HTTP method** POST, **content type** `application/json`.\n- **Secret**: the signing secret from the previous page.\n- **Trigger on** the events the workers want. An org webhook serves every repo of the org.\n\nWorkers then subscribe with a connector in their `worker.yaml`."
+        }
+      ]
     }
   ]
 }

@@ -132,11 +132,14 @@ compc threads cancel 4 --worker reviewer             # stop its run on thread 4,
 
 A swarm is the tree of threads working on one thing. A thread a human starts roots a new one; each delegation adds a
 child under the thread that delegated, which is its parent. Limits keep it small: the root is depth 0, its children
-depth 1, and a new swarm allows depth 1 and 3 threads, root included. A delegation past a limit fails naming it: work
-with what you have, or ask a human to raise it (`compc swarms set`); only humans set limits, stop or archive a swarm.
+depth 1, and a new swarm allows depth 1 and 3 threads, root included, unless the human starting it set others. The
+`<delegates>` hint in your prompt states how many more threads you can delegate, or that you can't delegate now. A
+delegation past a limit fails naming it: work with what you have, or ask a human to raise it (`compc swarms set`); only
+humans set limits, stop or archive a swarm.
 Your posts on a thread of your swarm wake it, and its parent through the delegation's reply link; on a thread of
 another swarm they are delivered without waking either, read on its next run. An archived thread never runs: posts to
-it wait for a human to unarchive it.
+it are kept and read once a human unarchives it and a new post wakes it. A thread shown `rejected` was closed by its rejection check: posting on it fails,
+nothing reaches it, and it never runs until a developer reopens it (`compc threads reopen N`).
 
 ```
 compc swarms show                                   # this thread's swarm: the tree, you, your parent and children, room left

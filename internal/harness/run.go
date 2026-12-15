@@ -19,7 +19,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-	"unicode"
 
 	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
@@ -89,7 +88,7 @@ type Hooks struct {
 	// Raw gets the harness's raw stdout and stderr as they arrive; a write error stops further writes to it.
 	Raw io.Writer
 	// NewSession gets the session's start once, when a turn begins a new harness conversation (none to resume yet): before
-	// the harness runs, or for claude at its init event, after HarnessSessionID. It must not block.
+	// the harness runs, or for a harness that reports an init event (claude) at it, after HarnessSessionID. It must not block.
 	NewSession func(SessionStart)
 }
 
@@ -171,7 +170,7 @@ func (m Manager) Run(ctx context.Context, request Request, hooks Hooks) (Session
 		session.Updates = &u
 	}
 	session.MaxTokens = request.MaxTokens
-	if session.MaxTokens > 0 && !capsOutput(session.Harness, session.ModelConfig) {
+	if session.MaxTokens > 0 && !session.driver().capsOutput(session.ModelConfig) {
 		m.Logger.Warn("--max-tokens has no effect: the harness takes no output limit for this model", "harness", session.Harness, "model", session.Model)
 	}
 	session.PromptedAt = request.PromptedAt
@@ -234,8 +233,8 @@ func (m Manager) Run(ctx context.Context, request Request, hooks Hooks) (Session
 
 // begin validates a request and creates its locked session, which has no turn yet.
 func (m Manager) begin(request Request) (Session, func() error, error) {
-	if !slices.Contains(Harnesses, request.Harness) {
-		return Session{}, nil, fmt.Errorf("unknown harness %q (want one of %s)", request.Harness, strings.Join(Harnesses, ", "))
+	if _, err := lookup(request.Harness); err != nil {
+		return Session{}, nil, err
 	}
 	if request.Model == "" {
 		return Session{}, nil, errors.New("model and message are required")
@@ -313,7 +312,7 @@ func (m Manager) resume(id string) (Session, func() error, error) {
 		})
 		err = m.Store.write(session)
 	}
-	if err == nil && session.HarnessSessionID == "" && !ownsConversationID(session.Harness) {
+	if err == nil && session.HarnessSessionID == "" && !session.driver().ownsConversationID() {
 		err = fmt.Errorf("session %s has no harness conversation to continue; start a new one", session.ID)
 	}
 	if err == nil {
@@ -340,12 +339,10 @@ func (m Manager) runTurn(ctx context.Context, session Session, message string, h
 		return session, errors.New("harness limits must be positive")
 	}
 	index := len(session.Turns)
+	d := session.driver()
 	// The caller's env wins over the model's, so a user's secrets and base URLs configure the harness.
-	under := append(harnessEnv(session), session.ModelConfig.env()...)
-	over := m.sessionEnv(session)
-	if session.Harness == "claude" && session.MaxTokens > 0 {
-		over = append(over, "CLAUDE_CODE_MAX_OUTPUT_TOKENS="+strconv.FormatInt(session.MaxTokens, 10))
-	}
+	under := append(d.env(session), session.ModelConfig.env()...)
+	over := d.sessionEnv(m, session)
 	if session.Updates != nil {
 		// updates-hook finds the session in this store, whatever the caller's HARNESS_DIR.
 		dir, err := filepath.Abs(m.Store.Dir)
@@ -354,7 +351,7 @@ func (m Manager) runTurn(ctx context.Context, session Session, message string, h
 		}
 		over = append(over, "HARNESS_DIR="+dir)
 	}
-	if err := m.prepareTurn(session); err != nil {
+	if err := d.prepare(m, session); err != nil {
 		return session, err
 	}
 	if err := os.Remove(m.Store.deliveriesPath(session.ID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -371,14 +368,14 @@ func (m Manager) runTurn(ctx context.Context, session Session, message string, h
 	}
 	m.Logger.Info("session", "session_id", session.ID)
 
-	parser := newLineParser(session.Harness, hooks.Events)
+	parser := newLineParser(d, hooks.Events)
 	parser.onSessionID, parser.reportedID = hooks.HarnessSessionID, session.HarnessSessionID
 	if hooks.HarnessSessionID != nil && session.HarnessSessionID != "" {
 		hooks.HarnessSessionID(session.HarnessSessionID)
 	}
 	if hooks.NewSession != nil && session.HarnessSessionID == "" {
 		start := sessionStart(session)
-		if session.Harness == "claude" {
+		if d.reportsInit() {
 			parser.onInit = func(tools []string, version string) {
 				start.Tools, start.HarnessVersion = tools, version
 				hooks.NewSession(start)
@@ -391,7 +388,7 @@ func (m Manager) runTurn(ctx context.Context, session Session, message string, h
 	if hooks.Raw != nil {
 		raw = &sharedWriter{mu: sync.Mutex{}, w: hooks.Raw, err: nil}
 	}
-	exitCode, stderr, runErr := m.runHarness(ctx, session.Turns[index], session.Cwd, m.command(session), under, over, parser, raw)
+	exitCode, stderr, runErr := m.runHarness(ctx, session.Turns[index], session.Cwd, d.command(m, session), under, over, parser, raw)
 	parser.flush()
 	p := parser.p
 	t := apply(session.Turns[index], p)
@@ -448,235 +445,6 @@ func endEvents(events func(Item), t Turn) {
 	}
 }
 
-// command is the harness argv for one turn, which reads the message from stdin to avoid argv size limits.
-// Approvals are bypassed because the sandbox is the boundary.
-func (m Manager) command(session Session) []string {
-	if session.Harness == "test" {
-		return []string{m.Bins["test"], "test-harness", "--mode", session.Model}
-	}
-	bin := m.Bins[session.Harness]
-	if session.Harness == "pi" {
-		return m.piCommand(bin, session)
-	}
-	if session.Harness == "opencode" {
-		// --standalone runs a private server with our env and config; without it run attaches to a shared per-user one.
-		argv := []string{bin, "run", "--standalone", "--format", "json", "--thinking", "--auto", "--session", opencodeSessionID(session), "--model", session.Model}
-		if session.Effort != "" {
-			argv[len(argv)-1] += "#" + session.Effort
-		}
-		return argv
-	}
-	if session.Harness == "claude" {
-		settings := `{"sandbox":{"enabled":false}}`
-		if session.Lean {
-			// Without the commit and PR attribution text claude otherwise adds to its prompt.
-			settings = `{"sandbox":{"enabled":false},"attribution":{"commit":"","pr":""}}`
-		}
-		if session.Updates != nil {
-			settings = strings.TrimSuffix(settings, "}") + `,"hooks":` + m.claudeUpdatesHooks(session) + "}"
-		}
-		argv := []string{
-			bin, "-p", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions",
-			"--settings", settings, "--model", session.Model,
-		}
-		if session.Effort != "" {
-			argv = append(argv, "--effort", session.Effort)
-		}
-		switch {
-		case session.Lean:
-			// Only the user's own settings and skills, where the session's skills are linked; bundled skills are off by env.
-			argv = append(argv, "--system-prompt-file", m.promptPath(session.ID), "--setting-sources", "user", "--tools="+claudeLeanTools(session))
-		case len(session.SystemPrompt) > inlinePromptLimit:
-			argv = append(argv, "--append-system-prompt-file", m.promptPath(session.ID))
-		case session.SystemPrompt != "":
-			argv = append(argv, "--append-system-prompt", session.SystemPrompt)
-		}
-		if !session.Lean {
-			argv = append(argv, "--disallowedTools="+claudeWaitTools)
-		}
-		if len(session.MCPServers) > 0 {
-			// The = form, as --mcp-config takes several values.
-			argv = append(argv, "--mcp-config="+m.claudeMCPPath(session.ID))
-		}
-		if session.Lean {
-			argv = append(argv, "--strict-mcp-config")
-		}
-		switch {
-		case session.HarnessSessionID != "":
-			argv = append(argv, "--resume", session.HarnessSessionID)
-		case m.claudeConversationExists(session.Cwd, session.ID):
-			// A first turn that died after claude saved the conversation but before init reached us.
-			argv = append(argv, "--resume", session.ID)
-		default:
-			argv = append(argv, "--session-id", session.ID)
-		}
-		return argv
-	}
-	argv := []string{bin, "exec"}
-	if m.codexProfile(session) {
-		argv = []string{bin, "--profile", "harness-" + session.ID, "exec"}
-	}
-	if session.HarnessSessionID != "" {
-		argv = append(argv, "resume")
-	}
-	argv = append(argv, "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "--model", session.Model)
-	// Checks and reporting a one-shot turn in a sandbox has no use for.
-	argv = append(argv, "--config", "check_for_update_on_startup=false", "--config", "analytics.enabled=false", "--config", "feedback.enabled=false")
-	// codex ignores OPENAI_BASE_URL in the env, so it goes by config like claude's ANTHROPIC_BASE_URL goes by env.
-	if baseURL := session.env("OPENAI_BASE_URL"); baseURL != "" {
-		argv = append(argv, "--config", "openai_base_url="+tomlString(baseURL))
-	}
-	if session.Effort != "" {
-		argv = append(argv, "--config", "model_reasoning_effort="+tomlString(session.Effort))
-	}
-	if session.Updates != nil {
-		argv = append(argv, "--config", m.codexUpdatesHooks(session), "--dangerously-bypass-hook-trust")
-	}
-	for _, c := range codexMCPConfig(session) {
-		argv = append(argv, "--config", c)
-	}
-	switch {
-	case session.Lean:
-		argv = append(argv, "--config", "model_instructions_file="+tomlString(m.promptPath(session.ID)))
-		for _, c := range codexLeanConfig {
-			argv = append(argv, "--config", c)
-		}
-		if session.NoTools {
-			argv = append(argv, "--config", "features.shell_tool=false", "--config", "include_apply_patch_tool=false", "--config", "tools.view_image=false")
-		}
-	case session.SystemPrompt != "" && len(session.SystemPrompt) <= inlinePromptLimit:
-		argv = append(argv, "--config", "developer_instructions="+tomlString(session.SystemPrompt))
-	}
-	argv = append(argv, "--")
-	if session.HarnessSessionID != "" {
-		argv = append(argv, session.HarnessSessionID)
-	}
-	return append(argv, "-")
-}
-
-// ownsConversationID is whether the harness opens or creates its conversation under our session ID, so a first turn that
-// failed before reporting it can be retried.
-func ownsConversationID(harness string) bool {
-	return harness == "claude" || harness == "pi" || harness == "opencode"
-}
-
-// opencodeSessionID is opencode's session for ours: --session opens it or creates it under that ID, which needs the ses prefix.
-func opencodeSessionID(session Session) string {
-	return cmp.Or(session.HarnessSessionID, "ses_"+session.ID)
-}
-
-// piCommand opens or creates pi's session under our ID every turn, so a retried first turn resumes what pi saved.
-// --approve loads the project's own resources (skills, settings, .pi/mcp.json), which a headless run would otherwise skip.
-// Lean drops --approve and every discovered resource, loading only the session's skills and MCP servers.
-func (m Manager) piCommand(bin string, session Session) []string {
-	argv := m.piArgv(bin, session)
-	// An explicit -e loads the model's provider extension even with --no-extensions.
-	if session.provider() != nil {
-		argv = append(argv, "-e", m.piProviderPath(session.ID))
-	}
-	if session.Updates != nil {
-		argv = append(argv, "-e", m.piUpdatesPath(session.ID))
-	}
-	if len(session.MCPServers) > 0 {
-		if session.Lean {
-			// --no-extensions also drops pi's built-in MCP support, which connects the servers the extension registers.
-			argv = append(argv, "-e", "builtin:mcp")
-		}
-		argv = append(argv, "-e", m.piMCPPath(session.ID))
-	}
-	if session.Effort != "" {
-		argv = append(argv, "--thinking", session.Effort)
-	}
-	return argv
-}
-
-// piArgv is pi's argv for the session, without its effort.
-func (m Manager) piArgv(bin string, session Session) []string {
-	if session.Lean {
-		// An MCP tool no --tools entry names is never declared to the model.
-		tools := []string{"--tools", strings.Join(append([]string{"bash", "read"}, piMCPTools(session)...), ",")}
-		if session.NoTools {
-			tools = []string{"--no-tools"}
-		}
-		argv := append([]string{bin, "--mode", "json", "--session-id", session.ID, "--model", session.Model, "--system-prompt", m.promptPath(session.ID)},
-			tools...)
-		argv = append(argv, "--no-context-files", "--no-skills", "--no-extensions", "--no-prompt-templates", "--no-themes")
-		for _, dir := range session.Skills {
-			argv = append(argv, "--skill", dir)
-		}
-		return argv
-	}
-	argv := []string{bin, "--mode", "json", "--approve", "--session-id", session.ID, "--model", session.Model}
-	if session.SystemPrompt != "" {
-		argv = append(argv, "--append-system-prompt", m.promptPath(session.ID))
-	}
-	return argv
-}
-
-// codexLeanConfig turns off codex's ambient context: AGENTS.md, bundled skills, the sandbox-permissions text, web search,
-// and the apps and plugins it fetches at startup (about a second). Features go by config, which only warns on a name a later
-// codex drops, where --disable fails the run.
-var codexLeanConfig = []string{
-	"project_doc_max_bytes=0", "skills.bundled.enabled=false", "include_permissions_instructions=false", `web_search="disabled"`,
-	"features.apps=false", "features.plugins=false", "features.remote_plugin=false", "features.plugin_discovery_prefetch=false",
-}
-
-// claudeWaitTools keep a run alive and idle until they fire: claude -p waits for them as background work, and no tool
-// call means no updates hook, so posts queue unseen behind it until a cancel drops them. compc reminders wake a lane
-// with a new run instead.
-const claudeWaitTools = "ScheduleWakeup,CronCreate,CronDelete,CronList"
-
-// claudeLeanTools are a shell and file reading, plus the Skill tool when the session has skills, or none with NoTools.
-func claudeLeanTools(session Session) string {
-	if session.NoTools {
-		return ""
-	}
-	if len(session.Skills) > 0 {
-		return "Bash,Read,Skill"
-	}
-	return "Bash,Read"
-}
-
-// harnessEnv goes under the caller's env: no telemetry, update or version checks, which only slow a one-shot turn, and
-// for a lean claude no bundled skills. claude -p stops background subagents still running 10 minutes after the main
-// agent's last turn; an hour lets a long subagent finish, under the turn's own inactivity and runtime limits. Subagents
-// start no subagents of their own.
-func harnessEnv(session Session) []string {
-	switch session.Harness {
-	case "claude":
-		env := []string{
-			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=3600000",
-			"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1",
-		}
-		if session.Lean {
-			env = append(env, "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1", "CLAUDE_CODE_DISABLE_CLAUDE_API_SKILL=1")
-		}
-		return env
-	case "pi":
-		return []string{"PI_SKIP_VERSION_CHECK=1", "PI_TELEMETRY=0"}
-	case "opencode":
-		// Without the models.dev refresh opencode resolves models from the catalog bundled with it.
-		return []string{"OPENCODE_DISABLE_AUTOUPDATE=1", "OPENCODE_DISABLE_MODELS_FETCH=1"}
-	}
-	return nil
-}
-
-// sessionEnv goes over the caller's env: opencode's per-session config and database, and for a lean session no user or
-// project config, context files or claude skills.
-func (m Manager) sessionEnv(session Session) []string {
-	if session.Harness != "opencode" {
-		return nil
-	}
-	dir := filepath.Dir(m.promptPath(session.ID))
-	// A database per session, since concurrent first runs on a fresh shared one race on its migrations.
-	// A fresh one imports a legacy auth.json into its credentials, so keys go by env, never opencode auth login.
-	env := []string{"OPENCODE_CONFIG=" + filepath.Join(dir, "opencode.json"), "OPENCODE_DB=" + filepath.Join(dir, "opencode.db")}
-	if session.Lean {
-		env = append(env, "OPENCODE_CONFIG_DIR="+filepath.Join(dir, "opencode"), "OPENCODE_DISABLE_PROJECT_CONFIG=1", "OPENCODE_DISABLE_CLAUDE_CODE=1")
-	}
-	return env
-}
-
 // Leave headroom for TOML escaping within Linux's per-argument limit.
 const inlinePromptLimit = 16 << 10
 
@@ -685,169 +453,12 @@ func (m Manager) promptPath(id string) string {
 	return path
 }
 
-// codexProfile is whether codex runs with the session's own profile, which holds a large prompt: unless lean, whose prompt is
-// a file of its own.
-func (m Manager) codexProfile(session Session) bool {
-	return len(session.SystemPrompt) > inlinePromptLimit && !session.Lean
-}
-
-// prepareTurn writes the files a turn's argv or env names: the system prompt when it goes by file, MCP config, pi's
-// extensions and opencode's config.
-func (m Manager) prepareTurn(session Session) error {
-	if session.Harness == "test" {
-		return nil
-	}
-	if len(session.MCPServers) > 0 {
-		if err := m.writeMCP(session); err != nil {
-			return err
-		}
-	}
-	if session.Lean {
-		// A lean prompt replaces the harness's own, so it goes by file even when empty.
-		if err := os.WriteFile(m.promptPath(session.ID), []byte(session.SystemPrompt), 0o600); err != nil { // #nosec G703 -- session IDs are generated UUIDs.
-			return fmt.Errorf("write system prompt: %w", err)
-		}
-	}
-	if session.Harness == "opencode" {
-		return m.writeOpencodeConfig(session)
-	}
-	if session.Harness == "pi" {
-		// Rewritten every turn, so a resumed session registers its model's provider again.
-		if session.provider() != nil {
-			if err := m.writePiProvider(session); err != nil {
-				return err
-			}
-		}
-		if session.Updates != nil {
-			if err := m.writePiUpdates(session); err != nil {
-				return err
-			}
-		}
-		// pi reads a value naming an existing file as that file, so the prompt always goes by file.
-		if session.SystemPrompt == "" {
-			return nil
-		}
-		if err := os.WriteFile(m.promptPath(session.ID), []byte(session.SystemPrompt), 0o600); err != nil { // #nosec G703 -- session IDs are generated UUIDs.
-			return fmt.Errorf("write system prompt: %w", err)
-		}
-		return nil
-	}
-	if session.Harness == "claude" {
-		if len(session.SystemPrompt) <= inlinePromptLimit {
-			return nil
-		}
-		if err := os.WriteFile(m.promptPath(session.ID), []byte(session.SystemPrompt), 0o600); err != nil { // #nosec G703 -- session IDs are generated UUIDs.
-			return fmt.Errorf("write system prompt: %w", err)
-		}
-		return nil
-	}
-	if !m.codexProfile(session) {
-		return nil
-	}
-	if m.CodexDir == "" {
-		return errors.New("codex home is required for large system prompts")
-	}
-	if err := os.MkdirAll(m.CodexDir, 0o700); err != nil {
-		return fmt.Errorf("create codex home: %w", err)
-	}
-	content := "developer_instructions = " + tomlString(session.SystemPrompt) + "\n"
-	path := filepath.Join(m.CodexDir, "harness-"+session.ID+".config.toml")
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil { // #nosec G703 -- session IDs are generated UUIDs.
-		return fmt.Errorf("write codex profile: %w", err)
+// writePrompt writes the session's system prompt to promptPath, for a harness that takes it by file.
+func (m Manager) writePrompt(session Session) error {
+	if err := os.WriteFile(m.promptPath(session.ID), []byte(session.SystemPrompt), 0o600); err != nil { // #nosec G703 -- session IDs are generated UUIDs.
+		return fmt.Errorf("write system prompt: %w", err)
 	}
 	return nil
-}
-
-// opencodeRule is an opencode permission rule.
-type opencodeRule struct {
-	Action   string `json:"action"`
-	Resource string `json:"resource"`
-	Effect   string `json:"effect"`
-}
-
-// writeOpencodeConfig writes the session's opencode.json (OPENCODE_CONFIG), layered over the user's and under the project's,
-// every turn: rules that never ask, the system prompt by file, and the model's provider and the updates plugin when set.
-func (m Manager) writeOpencodeConfig(session Session) error {
-	prompt := m.promptPath(session.ID)
-	dir := filepath.Dir(prompt)
-	// No share links, and no extra model call to title each new session.
-	agents := map[string]any{"title": map[string]bool{"disabled": true}}
-	config := map[string]any{
-		// No rule means ask, which --auto approves; the rule also overrides opencode's own asks and denials.
-		"permissions": []opencodeRule{{Action: "*", Resource: "*", Effect: "allow"}},
-		"share":       "disabled", "agents": agents,
-	}
-	switch {
-	case session.Lean:
-		// An agent replacing the prompt, whose denied tools are left out of the request; session skills by their link names.
-		rules := []opencodeRule{{Action: "*", Resource: "*", Effect: "deny"}}
-		if !session.NoTools {
-			rules = append(rules, opencodeRule{Action: "shell", Resource: "*", Effect: "allow"}, opencodeRule{Action: "read", Resource: "*", Effect: "allow"},
-				opencodeRule{Action: "external_directory", Resource: "*", Effect: "allow"})
-		}
-		for _, name := range skillNames(session) {
-			rules = append(rules, opencodeRule{Action: "skill", Resource: name, Effect: "allow"})
-		}
-		for _, server := range session.MCPServers {
-			rules = append(rules, opencodeRule{Action: server.Name + "_*", Resource: "*", Effect: "allow"})
-		}
-		agents["harness"] = map[string]any{"mode": "primary", "system": "{file:" + prompt + "}", "permissions": rules}
-		config["default_agent"] = "harness"
-		config["snapshots"], config["formatter"], config["lsp"], config["automations"] = false, false, false, false
-		// The empty OPENCODE_CONFIG_DIR, in place of the user's.
-		if err := os.MkdirAll(filepath.Join(dir, "opencode"), 0o750); err != nil {
-			return fmt.Errorf("create opencode config dir: %w", err)
-		}
-	case session.SystemPrompt != "":
-		if err := os.WriteFile(prompt, []byte(session.SystemPrompt), 0o600); err != nil { // #nosec G703 -- session IDs are generated UUIDs.
-			return fmt.Errorf("write system prompt: %w", err)
-		}
-		config["instructions"] = []string{prompt}
-	}
-	if len(session.MCPServers) > 0 {
-		config["mcp"] = map[string]any{"servers": opencodeMCPServers(session)}
-	}
-	if session.provider() != nil {
-		config["providers"] = opencodeProviders(session)
-	}
-	if session.Updates != nil {
-		plugin, err := m.writeOpencodeUpdates(session)
-		if err != nil {
-			return err
-		}
-		config["plugins"] = []any{plugin}
-	}
-	data, err := json.MarshalIndent(config, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode opencode config: %w", err)
-	}
-	return wrap("write opencode config", os.WriteFile(filepath.Join(dir, "opencode.json"), data, 0o600)) // #nosec G703 -- session IDs are generated UUIDs.
-}
-
-// claudeConversationExists checks claude's transcript at claudeTranscriptPath.
-func (m Manager) claudeConversationExists(cwd, id string) bool {
-	if m.ClaudeDir == "" {
-		return false
-	}
-	_, err := os.Stat(m.claudeTranscriptPath(cwd, id)) // #nosec G703 -- id is our UUID, cwd is the session's.
-	return err == nil
-}
-
-// claudeTranscriptPath is <config dir>/projects/<cwd, non-alphanumerics as '-'>/<id>.jsonl.
-func (m Manager) claudeTranscriptPath(cwd, id string) string {
-	if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
-		cwd = resolved
-	}
-	if abs, err := filepath.Abs(cwd); err == nil {
-		cwd = abs
-	}
-	project := strings.Map(func(r rune) rune {
-		if r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
-			return r
-		}
-		return '-'
-	}, cwd)
-	return filepath.Join(m.ClaudeDir, "projects", project, id+".jsonl")
 }
 
 func (m Manager) lookPath(harness string) error {
@@ -1130,7 +741,7 @@ func descendants(root int) ([]int, error) {
 	return members, nil
 }
 
-// tomlString quotes s for codex's TOML --config values; JSON string escapes are valid TOML basic-string escapes.
+// tomlString quotes s for TOML --config values, or as JSON: JSON string escapes are valid TOML basic-string escapes.
 func tomlString(s string) string {
 	b, err := json.Marshal(s)
 	if err != nil {

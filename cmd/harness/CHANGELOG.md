@@ -1,5 +1,12 @@
 # harness changelog
 
+## 2026.12.15
+
+### Changed
+
+- One driver per harness behind a common interface.
+- Rejection notes quote the check's question; a failed check is flagged as such.
+
 ## 2026.12.14
 
 ### Added

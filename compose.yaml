@@ -112,7 +112,8 @@ services:
       # 0.0.0.0:7300 serves other machines; put a TLS proxy in front, then drop COMPC_INSECURE_COOKIES.
       COMPC_LISTEN_ADDR: 127.0.0.1:7300
       COMPC_INSECURE_COOKIES: "true"
-      # VMs reach loopback URLs, this one and the nodes', at COMPC_GUEST_GATEWAY; behind a proxy use its https URL.
+      # VMs reach loopback URLs, this one and the nodes', at COMPC_GUEST_GATEWAY. Behind a proxy use its https URL here,
+      # and COMPC_INTERNAL_URL for the address nodes and VMs reach instead (unset, it is this one).
       COMPC_PUBLIC_URL: http://127.0.0.1:7300
       COMPC_GUEST_GATEWAY: 100.96.0.1
       COMPC_RUNTIME_DIR: /opt/computronium/runtime_dir

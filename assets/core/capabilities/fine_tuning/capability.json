@@ -1,0 +1,13 @@
+{
+  "skills": [{"name": "fine_tuning", "path": "/usr/share/fine_tuning/skills/fine_tuning"}],
+  "dependencies": ["platform:trace_analysis@latest"],
+  "egress_hosts": [],
+  "contexts": [
+    {
+      "slug": "fine-tuning",
+      "category": "analysis",
+      "description": "Build a fine-tuning dataset from other workers' lane traces",
+      "injection": "Load the fine_tuning skill and follow it step by step: check you are a developer, ask which workers, period and fine-tuning format, and never read their traces whole, only 2-3 small samples; a script you write builds the dataset."
+    }
+  ]
+}

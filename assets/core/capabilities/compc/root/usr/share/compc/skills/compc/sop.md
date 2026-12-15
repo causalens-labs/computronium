@@ -75,7 +75,7 @@ The default `run.sh` does, in order:
      `~/.local/state/compc/runs/$COMPC_RUN_ID.jsonl`, so `compc run check --require 'CMD'` can demand one.
    Beside it, in the background, `compc lanes auto-title` names the lane's thread with `sop.env`'s `TINY_MODEL`, a
    cheaper model, unless a person or an earlier auto title chose it, so the main model spends no turns on housekeeping.
-5. `compc lanes auto-summarize` sets the lane's summary with the tiny model, from its transcript. Both run under
+5. `compc lanes auto-summarize` sets the lane's summary with the tiny model, from its transcript and latest tool calls. Both run under
    `compc secrets exec --granted`, for the provider's key, and never fail the run. Without a tiny model they do nothing:
    the title stays the first message's opening words and the lane has no summary.
 6. `compc cache save` only after harness succeeded. It first runs each cache's `before_save`, e.g. patchright's stops

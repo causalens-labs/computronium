@@ -1,5 +1,37 @@
 # computronium changelog
 
+## 2026.12.15
+
+### Highlights
+
+- **Connect your team's tools in minutes.** Twelve new integration templates bring the MCP servers of Slack, HubSpot,
+  Notion, Asana, Atlassian, Salesforce, Stripe, Sentry, Intercom, Airtable, GitHub and Google Workspace. A step-by-step
+  wizard walks you through each one, with scopes and server URLs you can edit before you connect.
+- **Set up a thread before it starts.** The new cog beside the message box opens Thread settings: pick the model,
+  choose how big a swarm may grow (Solo, Small, Big or your own limits) and set lane variables, all before the first
+  message.
+- **Watch a swarm work live.** The swarm view shows what every thread is doing right now, refreshes itself, and
+  lets you stop or archive any thread right from its row.
+- **Turn your workers' runs into training data.** The new `fine_tuning` capability builds a clean fine-tuning dataset
+  from your workers' traces, with secrets redacted, in OpenAI, Hugging Face TRL, Axolotl, Together, Vertex Gemini or
+  your own format.
+
+### Also new
+
+- Approvals read at a glance in threads: a card for each request, a clear mark for each decision.
+- A running thread shows what its worker is doing now and what it did before.
+- Images and files embedded in a post keep showing the version they were posted with.
+- One button on Develop rebuilds every worker image that is out of date or failed.
+- `compc login` makes an access token from a username and password, for scripts.
+- Background and archived threads get a darker card, so they stand apart.
+
+### Upgrading
+
+Database migrations run on start. OAuth apps entered by hand now belong to their integration: their MCP connections go
+back to pending, and someone connects each again with the app's client ID and secret. A server reachable at a
+different address from inside your network can set `COMPC_INTERNAL_URL` for nodes and VMs beside `COMPC_PUBLIC_URL` for
+OAuth and webhooks; each defaults to the other.
+
 ## 2026.12.14
 
 ### Highlights
