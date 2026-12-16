@@ -24,6 +24,9 @@ type MCPServer struct {
 	Headers map[string]string `json:"headers,omitempty"`
 	// Secrets are its secret keys (a capability's); each turn passes those set in the env by name, never their values.
 	Secrets []string `json:"secrets,omitempty"`
+	// SecretsCommand is whether Command runs through Request.MCPSecretsCommand, which reads the secret keys itself and
+	// needs the caller's compc env (its token): codex then passes that too.
+	SecretsCommand bool `json:"secrets_command,omitempty"`
 }
 
 // envName is a key every harness can reference as ${NAME}.
@@ -87,7 +90,27 @@ func (m Manager) mcpServers(request Request) ([]MCPServer, error) {
 		}
 		servers = append(servers, server)
 	}
+	for i, server := range servers {
+		servers[i] = withSecretsCommand(server, request.MCPSecretsCommand)
+	}
 	return servers, nil
+}
+
+// withSecretsCommand is the stdio server run through prefix, KEY,... and -- when prefix is set and the env lacks some of
+// its secret keys, so only its process reads them; else it is server.
+func withSecretsCommand(server MCPServer, prefix []string) MCPServer {
+	var missing []string
+	for _, key := range server.Secrets {
+		if callerEnv(key) == "" {
+			missing = append(missing, key)
+		}
+	}
+	if len(prefix) == 0 || server.URL != "" || len(missing) == 0 {
+		return server
+	}
+	server.Command = slices.Concat(prefix, []string{strings.Join(missing, ","), "--"}, server.Command)
+	server.SecretsCommand = true
+	return server
 }
 
 // CommandMCPServers runs cmd (harness run --mcp-servers) like an --updates command, in cwd, and decodes its stdout as []MCPServer.

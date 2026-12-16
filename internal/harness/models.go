@@ -115,6 +115,20 @@ func callerEnv(name string) string {
 	return v
 }
 
+// secretsCommandEnv are the caller's env keys an MCPSecretsCommand (compc secrets exec) needs beside codex's minimal
+// env: compc's COMPC_* (its URL and token), its state dir and TLS roots. Sorted.
+func secretsCommandEnv() []string {
+	var names []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "COMPC_") || slices.Contains([]string{"XDG_STATE_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR"}, name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 func lookupCallerEnv(name string) (string, bool) {
 	for _, kv := range os.Environ() {
 		if v, ok := strings.CutPrefix(kv, name+"="); ok {

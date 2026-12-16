@@ -35,7 +35,7 @@
       "title": "Create a Slack app",
       "elements": [
         {
-          "markdown": "Slack's MCP server needs an app in your workspace.\n\n1. On [api.slack.com/apps](https://api.slack.com/apps), **Create New App**, **From scratch**. Keep it internal: Slack refuses unlisted distributed apps.\n2. Turn on **Model Context Protocol**.\n3. **OAuth & Permissions**: add the redirect URL `COMPC_PUBLIC_URL/api/oauth/callback`.\n4. Install it to the workspace. A workspace admin must approve it.\n5. **Basic Information**: copy the Client ID and Client Secret. Connect asks for them.\n\nNo need to add scopes to the app: the next page picks them."
+          "markdown": "Slack's MCP server needs an app in your workspace. On [api.slack.com/apps](https://api.slack.com/apps):\n\n1. **Create New App**, then **Pick features** under *From scratch*.\n2. Name it, e.g. `computronium-slack`, and pick your workspace.\n3. *What it can do in Slack?*: add any one bot scope, e.g. `channels:read`, as Slack wants at least one. It doesn't matter: the worker acts as the account that connects, with the scopes the next page picks.\n4. *What it can respond to in Slack?*: add nothing, **Continue**.\n5. **Create and Install**, then **Go to App Settings**. If your workspace needs admin approval, an admin must approve the install.\n6. **Agents**: turn on **Slack Model Context Protocol (MCP) Server**.\n7. **OAuth & Permissions**, *Redirect URLs*: **Add New Redirect URL** `COMPC_PUBLIC_URL/api/oauth/callback`, then **Save URLs**.\n8. **Basic Information**, *App Credentials*: keep the **Client ID** and **Client Secret** (press **Show**) at hand. Connect asks for them.\n\nKeep the app internal to your workspace: Slack refuses unlisted distributed apps."
         }
       ]
     },
@@ -117,7 +117,7 @@
       "title": "Connect",
       "elements": [
         {
-          "markdown": "After creating the integration, press **Connect** on its page and log in to Slack as the account the worker acts as. It sees what that account sees, so use a dedicated account for shared work.\n\nIf the app has an IP allowlist, add Computronium's egress IP: it makes the MCP calls."
+          "markdown": "After creating the integration, press **Connect** on its page. It asks for the app's **Client ID** and **Client Secret**: on [api.slack.com/apps](https://api.slack.com/apps), open the app, **Basic Information**, *App Credentials* (**Show** reveals the secret). Then log in to Slack as the account the worker acts as. It sees what that account sees, so use a dedicated account for shared work.\n\nIf the app has an IP allowlist, add Computronium's egress IP: it makes the MCP calls."
         }
       ]
     }

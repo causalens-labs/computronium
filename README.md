@@ -87,7 +87,7 @@ workers, is only in the release binaries.
 
 [`cmd/computronium`](cmd/computronium) runs all of Computronium on one machine, as your user. It starts a bundled
 PostgreSQL, the satchelfs and sandbox services described below, and the server. On the first run it creates the state
-directory, keys and admin account, and installs the bundled capabilities. If a child process crashes or stops
+directory, keys and admin account. Every start imports new and updated capabilities from the Computronium update server. If a child process crashes or stops
 responding to health checks, the launcher restarts it. Ctrl-C stops everything.
 
 ### sandbox: a microVM for each worker run

@@ -60,12 +60,12 @@ func Main(args []string) (int, bool) {
 	if len(args) >= 2 && args[0] == modeMapped {
 		return mapped(args[1:]), true
 	}
-	if len(args) != 2 && (len(args) != 3 || args[0] != modeFetch) {
+	if len(args) != 2 && (len(args) != 4 || args[0] != modeFetch) {
 		return 0, false
 	}
 	switch args[0] {
 	case modeFetch:
-		if err := Fetch(context.Background(), args[1], args[2]); err != nil {
+		if err := Fetch(context.Background(), args[1], args[2], args[3]); err != nil {
 			return fail(modeFetch, err), true
 		}
 		return 0, true
@@ -89,12 +89,14 @@ type Helper struct {
 	enterPrefix []string
 	// Rootless is whether root is a user namespace's over this user's subordinate ids rather than the host's.
 	Rootless bool
+	// ImageCache, when set, is the dir Fetch keeps base image layers and manifests in (see sandboxjail.Fetch).
+	ImageCache string
 }
 
 // NewHelper checks that bin can run as root (being root, rootless through newuidmap, or through sudo -n) and that
 // util-linux unshare is there.
 func NewHelper(ctx context.Context, bin string) (*Helper, error) {
-	h := &Helper{bin: bin, prefix: nil, enterPrefix: nil, Rootless: false}
+	h := &Helper{bin: bin, prefix: nil, enterPrefix: nil, Rootless: false, ImageCache: ""}
 	if os.Geteuid() != 0 {
 		rootlessErr := CanRootless()
 		if rootlessErr == nil {
@@ -140,9 +142,9 @@ func (h *Helper) run(ctx context.Context, log io.Writer, what string, argv ...st
 	return stdout.Bytes(), nil
 }
 
-// Fetch extracts the linux/amd64 image ref into dir.
+// Fetch extracts the linux/amd64 image ref into dir, through h.ImageCache when set.
 func (h *Helper) Fetch(ctx context.Context, ref, dir string, log io.Writer) error {
-	_, err := h.run(ctx, log, "fetch "+ref, h.bin, modeFetch, ref, dir)
+	_, err := h.run(ctx, log, "fetch "+ref, h.bin, modeFetch, ref, dir, h.ImageCache)
 	return err
 }
 

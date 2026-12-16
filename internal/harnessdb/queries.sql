@@ -32,7 +32,8 @@ ON CONFLICT(session_id, turn_index) DO UPDATE SET
 -- name: LatestSession :one
 -- The newest session matching the optional filters, with its last turn's facts. A session whose every turn was rejected
 -- before the harness ran (succeeded without an exit code, harness run --rejection-check) has no conversation to resume.
-SELECT s.id, s.harness, s.model, s.cwd, s.harness_session_id, s.lean, s.prompted_at, t.started_at, t.ended_at, t.context_tokens
+SELECT s.id, s.harness, s.model, s.cwd, s.harness_session_id, s.lean, s.prompted_at, t.started_at, t.ended_at, t.context_tokens,
+    t.error_message, t.error_retriable
 FROM sessions s JOIN turns t ON t.session_id = s.id
 WHERE t.turn_index = (SELECT MAX(turn_index) FROM turns WHERE session_id = s.id)
   AND EXISTS (SELECT 1 FROM turns r WHERE r.session_id = s.id AND NOT (r.status = 'succeeded' AND r.exit_code IS NULL))

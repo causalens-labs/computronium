@@ -136,7 +136,9 @@ depth 1, and a new swarm allows depth 1 and 3 threads, root included, unless the
 `<delegates>` hint in your prompt states how many more threads you can delegate, or that you can't delegate now. A
 delegation past a limit fails naming it: work with what you have, or ask a human to raise it (`compc swarms set`); only
 humans set limits, stop or archive a swarm.
-Your posts on a thread of your swarm wake it, and its parent through the delegation's reply link; on a thread of
+Your posts on a thread of your swarm wake it, and its parent through the delegation's reply link. What your run writes
+on its own thread reaches the parent at once but wakes it only when the run ends, once for all of it (a failed run's
+retry first); posting with `compc threads post` wakes it at once. On a thread of
 another swarm they are delivered without waking either, read on its next run. An archived thread never runs: posts to
 it are kept and read once a human unarchives it and a new post wakes it. A thread shown `rejected` was closed by its rejection check: posting on it fails,
 nothing reaches it, and it never runs until a developer reopens it (`compc threads reopen N`).

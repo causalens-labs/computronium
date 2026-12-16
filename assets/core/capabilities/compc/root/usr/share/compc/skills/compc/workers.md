@@ -31,7 +31,7 @@ compc workers get triage     # groups ready, image unbuilt -> queued -> building
   sends every field, so it creates what it shows; its Tenant configuration page, in the user menu, shows them read-only.
 - Computronium's loop builds the image in the background. Lanes run only once it is `ready`.
 - Approving a revision builds again only when an image input changes: node, base image, capability refs or
-  `build_egress_hosts`. A build names the versions refs' tags point at when it starts, so a moved tag needs
+  `build_egress_hosts`. A build names the versions refs name (a version, or `latest`'s) when it starts, so a moved `latest` needs
   `compc workers rebuild-image`; it refuses a tenant version no developer reviewed (`compc capabilities review`).
   A cpu, memory, disk or slots change alone resizes the image on its node without a build, once running lane runs end;
   each lane's next run gets a fresh VM, as a kept VM is reused only at the same size. Secrets, SOP files (`setup.sh`,
@@ -40,7 +40,7 @@ compc workers get triage     # groups ready, image unbuilt -> queued -> building
   human member who may use the worker or a developer may run it, a member worker may not) builds again from the
   current revision with the same inputs, e.g. after a fix outside the revision, a moved base image tag, a Computronium
   deploy. Running lane runs keep their image, and new ones start on the last built image, with the revision it was
-  built for, until the new one is built. Moving or deleting a tag the image's refs name, or a Computronium deploy
+  built for, until the new one is built. Moving `latest` or replacing a version the image's refs name, or a Computronium deploy
   that changes the runtime, marks it out of date; `compc workers get triage` shows why, and only a rebuild clears it.
 - `compc workers clone triage --slug triage2` (the About page's Clone worker) copies a worker's current revision
   (same pins), flags and memory, not its threads. The clone builds its own image.
@@ -59,7 +59,7 @@ each run's start), use only `egress_hosts`. Prefer build-time installs: install 
 capability (`compc capabilities search TOOL` finds one), not in each run. List package registries in `egress_hosts`
 only when runs install at runtime, e.g. the dependencies of a codebase being worked on.
 
-A capability's manifest hints at the hosts it reaches, which `compc capabilities get REF@TAG` shows. When a list is
+A capability's manifest hints at the hosts it reaches, which `compc capabilities get REF@VERSION` shows. When a list is
 restricted, `compc workers create` and `compc self add-capability` print an `egress:` line naming the hosts it leaves
 out, and a revision warns of each host its capabilities reach outside its lists (with its secrets' hosts). Nothing is
 added for you: list one only if runs use the tool reaching it. Widening egress needs a developer's approval; narrowing

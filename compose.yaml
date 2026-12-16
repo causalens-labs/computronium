@@ -20,21 +20,20 @@
 #        sudo systemctl enable --now computronium-sandbox@$USER
 # 3. sudo docker compose up -d, in ~/computronium (or rootful podman compose); the containers run as root.
 # 4. Open http://127.0.0.1:7300/setup to create the admin and tenant, then make a token at /account.
-# 5. Register the nodes and push the bundled capabilities, with TENANT the tenant's slug:
+# 5. Register the nodes and import the capabilities and integration templates, with TENANT the tenant's slug:
 #      export COMPC_URL=http://127.0.0.1:7300 COMPC_TOKEN=... && cd ~/computronium/app
 #      . ../secrets/satchelfs_admin.env && . ../secrets/sandbox_admin.env
 #      echo "$SATCHELFS_ADMIN_TOKEN" | bin/compc nodes register store --kind storage --url http://127.0.0.1:7301
 #      echo "$SANDBOX_ADMIN_TOKEN" | bin/compc nodes register box --kind infra --url http://127.0.0.1:7302
 #      bin/compc nodes connect store TENANT && bin/compc nodes connect box TENANT
 #      bin/compc platform config set-blob-store --node store --group capabilities
-#      bin/compc capabilities push --platform capabilities/*
-#      bin/compc integrations templates push --platform integrations/*.json
+#      bin/compc platform updates import
 # 6. Add a model provider with its key at http://127.0.0.1:7300/develop/models/new before creating a worker.
 #
 # Upgrading: install.sh --no-start (with --version V for a given release), then sudo systemctl restart
-# computronium-sandbox@$USER, in ~/computronium sudo docker compose up -d --force-recreate, and the last two commands
-# of step 5 again to push the new capabilities and integration templates. Compare app/compose.yaml and
-# app/computronium-sandbox@.service with your copies for changes to carry over.
+# computronium-sandbox@$USER, and in ~/computronium sudo docker compose up -d --force-recreate. Admin > Updates (or
+# bin/compc platform updates import) imports new capabilities and integration templates at any time. Compare
+# app/compose.yaml and app/computronium-sandbox@.service with your copies for changes to carry over.
 
 # Every service uses the host's network, so VMs reach the server and the storage node on loopback through smolvm's
 # gateway, as with the launcher. Only the server listens beyond loopback once COMPC_LISTEN_ADDR says so.

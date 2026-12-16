@@ -33,7 +33,7 @@ The commands, the one-line reply and "one request, one proposal" are in
 You approve your own change when you are self_modifying and it changes no integration, adds no secret or node, widens no
 egress (`egress_hosts`, `build_egress_hosts`), raises no resource (cpu, memory, disk, slots, `keep_seconds`), changes no
 connector and pins no tenant capability version no developer reviewed (a version you push waits for a developer's
-`compc capabilities review`, `latest` tag or approval). With the developer role you approve any. Otherwise it stays
+`compc capabilities review`, `compc capabilities set-latest` or approval). With the developer role you approve any. Otherwise it stays
 proposed until a developer approves it. Not self_modifying, every change of yours waits for a developer: prompts,
 `sop.env`, removing a capability, narrowing egress alike.
 

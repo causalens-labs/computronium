@@ -1,5 +1,13 @@
 # harness changelog
 
+## 2026.12.16
+
+### Changed
+
+- Runs with only its model providers' secrets; codex passes a wrapped MCP server only compc env.
+- Credential placeholders are kept out of pi's model requests, compaction input and uploads; a stuck placeholder starts
+  a new session.
+
 ## 2026.12.15
 
 ### Changed

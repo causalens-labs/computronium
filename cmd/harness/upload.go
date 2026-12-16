@@ -222,6 +222,24 @@ func refused(err error) bool {
 
 var errEncode = errors.New("encode element")
 
+// scrubElement is element with its credential placeholders replaced (harness.ScrubPlaceholders): the proxy refuses a
+// body holding one, and a new session that reads the lane's transcript must not get it back into its context.
+func scrubElement(element compcclient.AddLaneElementJSONRequestBody) (compcclient.AddLaneElementJSONRequestBody, error) {
+	data, err := json.Marshal(element)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errEncode, err)
+	}
+	scrubbed := harness.ScrubPlaceholders(string(data))
+	if scrubbed == string(data) {
+		return element, nil
+	}
+	var out compcclient.AddLaneElementJSONRequestBody
+	if err := json.Unmarshal([]byte(scrubbed), &out); err != nil {
+		return nil, fmt.Errorf("%w: %w", errEncode, err)
+	}
+	return out, nil
+}
+
 // newSessionElement is a new_session element, its system prompt cut to keep it under trace.MaxElementBytes.
 func newSessionElement(s harness.SessionStart, harnessSessionID string) compcclient.AddLaneElementJSONRequestBody {
 	prompt := s.SystemPrompt
@@ -245,17 +263,21 @@ func newSessionElement(s harness.SessionStart, harnessSessionID string) compccli
 // trace.MaxToolBytes for a tool call with its input, trace.MaxElementBytes otherwise, under compc's 256 KiB, with NULs replaced.
 func (u *uploader) post(ctx context.Context, q queued) error {
 	if q.start != nil {
-		_, err := u.client.AddLaneElement(ctx, q.key, newSessionElement(*q.start, q.harnessSessionID))
+		element, err := scrubElement(newSessionElement(*q.start, q.harnessSessionID))
+		if err != nil {
+			return err
+		}
+		_, err = u.client.AddLaneElement(ctx, q.key, element)
 		return err
 	}
 	if q.rejected != nil {
-		_, err := u.client.AddLaneElement(ctx, q.key, compcclient.AddLaneElementJSONRequestBody{"type": "rejected", "text": *q.rejected})
+		_, err := u.client.AddLaneElement(ctx, q.key, compcclient.AddLaneElementJSONRequestBody{"type": "rejected", "text": harness.ScrubPlaceholders(*q.rejected)})
 		return err
 	}
 	data, err := trace.Marshal(q.item)
 	var e harness.Item
 	if err == nil {
-		err = json.Unmarshal(data, &e)
+		err = json.Unmarshal([]byte(harness.ScrubPlaceholders(string(data))), &e)
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", errEncode, err)

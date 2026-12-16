@@ -1,6 +1,6 @@
 # Writing a SOP
 
-For developers changing how workers run. The platform's default SOP, `runtime_dir/defaults` in the repo, is what
+For developers changing how workers run. The platform's default SOP, `runtime_dir/defaults` in the release (`~/computronium/app/runtime_dir/defaults`), is what
 every worker runs unless it overrides a file. [self_edit.md](self_edit.md) describes its files.
 
 ## Inherit, override
@@ -53,9 +53,13 @@ The default `run.sh` does, in order:
    one stopped and booted, whose setup failed, or whose `setup.sh` or granted secret names changed, runs it again.
    `<vm>` says which. Its outcome and duration then show in the lane's trace as a `run_setup` row (`--file` test runs
    leave none). Writing one: [vm.md](vm.md#setupsh).
-4. `compc secrets exec --granted -- harness run --harness "$HARNESS" --model "$MODEL" ...` (an empty `HARNESS` runs
-   the model's own harness) with `--models ~/.compc-sop/models.json`, so the model's key from a granted secret is in
-   its environment. harness maps the model to the harness's call and checks no key: [models.md](models.md#harness-auth)
+4. `compc secrets exec --model-providers -- harness run --harness "$HARNESS" --model "$MODEL" ...` (an empty `HARNESS` runs
+   the model's own harness) with `--models ~/.compc-sop/models.json`, so the model provider's key is in its environment
+   and no other granted secret: the agent's commands inherit it, so one needing another secret names its keys
+   (`compc secrets exec --keys EXAMPLE -- CMD`, or a bundle: `compc secrets exec REF -- CMD`). A capability's stdio MCP
+   server whose keys the environment lacks starts as `compc secrets exec --missing-ok --keys KEY,... -- COMMAND`
+   (`--mcp-secrets-command`), so only its process reads them. Remote MCP connections go through Computronium's proxy
+   with the run's compc token, which every run has. harness maps the model to the harness's call and checks no key: [models.md](models.md#harness-auth)
    says where keys and endpoints go.
    - `--upload-to-compc` writes the turn into the lane as it runs: text (posted to the lane's thread), pi and opencode
      thinking, and tool calls. A claude thinking block with text is a mislabelled reply, so it posts as text.
@@ -76,7 +80,7 @@ The default `run.sh` does, in order:
    Beside it, in the background, `compc lanes auto-title` names the lane's thread with `sop.env`'s `TINY_MODEL`, a
    cheaper model, unless a person or an earlier auto title chose it, so the main model spends no turns on housekeeping.
 5. `compc lanes auto-summarize` sets the lane's summary with the tiny model, from its transcript and latest tool calls. Both run under
-   `compc secrets exec --granted`, for the provider's key, and never fail the run. Without a tiny model they do nothing:
+   `compc secrets exec --model-providers`, for the provider's key, and never fail the run. Without a tiny model they do nothing:
    the title stays the first message's opening words and the lane has no summary.
 6. `compc cache save` only after harness succeeded. It first runs each cache's `before_save`, e.g. patchright's stops
    Chrome.

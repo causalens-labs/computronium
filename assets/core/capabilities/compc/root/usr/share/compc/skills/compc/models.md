@@ -26,7 +26,7 @@ compc models providers delete gemini                                  # with its
 `--host`, else env ([integrations.md](integrations.md#secrets)). `--extra JSON` sets the whole extra, e.g.
 `{"base_url": "...", "api_key_env": "...", "compat": {...}, "headers": {...}, "context_window": N, "max_tokens": N}` with
 pi's compat object for a server it needs it for, headers sent on every request (a `"$NAME"` value reads the secret's key
-NAME, e.g. Vertex AI's `{"x-goog-api-key": "$VERTEX_API_KEY"}`), and the model's limits (default pi's 128000 and 16384). `--capability REF@TAG`
+NAME, e.g. Vertex AI's `{"x-goog-api-key": "$VERTEX_API_KEY"}`), and the model's limits (default pi's 128000 and 16384). `--capability REF@VERSION`
 (repeatable) names a capability a worker picking one of its models gets added, e.g. a gateway's hosts and CA.
 
 A tenant provider's base_url must be a public host: loopback, private and link-local ones are for platform providers only.
@@ -154,7 +154,7 @@ An openai provider, for codex:
 
 | Way | Secret key | Public key | `--host` |
 |---|---|---|---|
-| ChatGPT Business or Enterprise | `CODEX_ACCESS_TOKEN` | | `chatgpt.com` |
+| ChatGPT Business or Enterprise | `CODEX_ACCESS_TOKEN` | | `chatgpt.com` and `api.openai.com` (two `--host`) |
 | OpenAI API key | `CODEX_API_KEY` (codex ignores `OPENAI_API_KEY`) | | `api.openai.com` |
 | Gateway | `CODEX_API_KEY` | `OPENAI_BASE_URL` | the gateway's host |
 
@@ -166,7 +166,7 @@ An openai provider, for codex:
 pi and opencode read the provider's key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, an openai-compatible
 one's `api_key_env` and header keys). A Gemini key comes from https://aistudio.google.com/apikey, on a billed project for real work.
 
-A worker whose model fails to authenticate: `compc secrets exec --granted -- claude -p 'Reply with OK'` (or `codex
+A worker whose model fails to authenticate: `compc secrets exec --model-providers -- claude -p 'Reply with OK'` (or `codex
 exec`) prints OK or the auth error. It cannot fix the key: tell the user what to provide, from this page, and that a
 developer replaces the provider's secret in Computronium (Develop, Models, the provider's ⋯ menu). Never ask for a value
 in the thread.

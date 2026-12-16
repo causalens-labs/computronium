@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/causalens-labs/computronium/internal/harnessdb/gen"
@@ -74,6 +75,9 @@ func (m Manager) latestResumable(request Request) (head sessionHead, reason stri
 		return head, "no harness conversation", nil
 	case drivers[h.harness].transcriptMissing(m, h):
 		return head, "transcript missing", nil
+	// Its conversation holds a placeholder the harness cannot remove, so every turn it runs is refused again.
+	case h.placeholderStuck:
+		return head, "credential placeholder in its context", nil
 	case request.ResumeMaxContext > 0 && h.contextTokens != nil && *h.contextTokens > request.ResumeMaxContext:
 		return head, fmt.Sprintf("too large: %d context tokens, max %d", *h.contextTokens, request.ResumeMaxContext), nil
 	case request.ResumeMaxAge > 0 && time.Since(h.lastActive) > request.ResumeMaxAge:
@@ -89,6 +93,9 @@ type sessionHead struct {
 	lastActive                         time.Time
 	promptedAt                         *time.Time
 	contextTokens                      *int64
+	// placeholderStuck: its last turn failed for a credential placeholder in its context, which a retry does not remove
+	// (placeholderError: every harness but pi).
+	placeholderStuck bool
 }
 
 // hasConversation mirrors resume: a harness that owns its conversation ID can retry a first turn that died before reporting it.
@@ -114,7 +121,8 @@ func (s Store) latestSession(request Request) (head sessionHead, found bool, err
 	if err != nil {
 		return head, false, fmt.Errorf("find latest session: %w", err)
 	}
-	head = sessionHead{id: row.ID, harness: row.Harness, cwd: row.Cwd, harnessSessionID: row.HarnessSessionID, lean: row.Lean, lastActive: time.Time{}, promptedAt: nil, contextTokens: nil}
+	head = sessionHead{id: row.ID, harness: row.Harness, cwd: row.Cwd, harnessSessionID: row.HarnessSessionID, lean: row.Lean, lastActive: time.Time{}, promptedAt: nil, contextTokens: nil, placeholderStuck: false}
+	head.placeholderStuck = !row.ErrorRetriable && row.ErrorMessage.Valid && strings.HasPrefix(row.ErrorMessage.String, PlaceholderMessage)
 	ended := row.StartedAt
 	if row.EndedAt.Valid {
 		ended = row.EndedAt.String

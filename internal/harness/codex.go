@@ -130,7 +130,7 @@ func (m Manager) codexUpdatesHooks(session Session) string {
 }
 
 // codexMCPConfig is a --config value per server. codex starts stdio servers with a minimal env, so the secret keys set pass
-// through env_vars by name, and its tools run without approval like every other.
+// through env_vars by name (plus, for one run through MCPSecretsCommand, the env that command needs to read its keys itself), and its tools run without approval like every other.
 func codexMCPConfig(session Session) []string {
 	var configs []string
 	for _, server := range session.MCPServers {
@@ -146,7 +146,11 @@ func codexMCPConfig(session Session) []string {
 			}
 			fields = append(fields, "env={"+strings.Join(env, ", ")+"}")
 		}
-		if keys := session.mcpSecrets(server); len(keys) > 0 {
+		keys := session.mcpSecrets(server)
+		if server.SecretsCommand {
+			keys = slices.Concat(keys, secretsCommandEnv())
+		}
+		if len(keys) > 0 {
 			fields = append(fields, "env_vars="+tomlArray(keys))
 		}
 		fields = append(fields, `default_tools_approval_mode="approve"`)

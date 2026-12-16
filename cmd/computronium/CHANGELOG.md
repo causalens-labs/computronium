@@ -1,5 +1,33 @@
 # computronium changelog
 
+## 2026.12.16
+
+### Highlights
+
+- **Always up to date, straight from the catalog.** Computronium now downloads its built-in capabilities and
+  integration templates from the online catalog on every start, so a fresh install gets the latest set and new ones
+  arrive without a new release. Admin > Updates shows what's newer and imports it in one click.
+- **Sign in with your company account.** Single sign-on with OpenID Connect: platform admins add a provider, route
+  email domains to it, and people log in with their work account or their email.
+- **Tighter secrets.** Workers run with only the secrets their model provider needs; `compc secrets exec --keys` hands a
+  command just the keys it asks for, and credential placeholders stay out of model requests.
+- **Calmer swarms.** A human's post wakes only the thread it's on, and a delegate's answers reach its parent once, when
+  its run ends.
+
+### Also new
+
+- Edit an MCP connection's scopes after creating it, then reconnect to apply them.
+- Slack setup follows Slack's current app flow, shows the real redirect URL, and confirms "Connected as …".
+- A thread shows when its reminders will next wake it.
+- Capability versions have one version string each; "Make latest" picks which one workers get.
+- Sandboxes start without the registry for a week after a base image was cached.
+
+### Upgrading
+
+Database migrations 00032–00035 run on start. Capability tags are gone: each version keeps one version string, and
+`compc capabilities tag`/`untag` are replaced by `compc capabilities set-latest REF@VERSION`. Set `COMPC_AGORA_URL`
+empty to turn catalog downloads off.
+
 ## 2026.12.15
 
 ### Highlights

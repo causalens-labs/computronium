@@ -85,17 +85,20 @@ func (c *Client) ListCapabilityVersions(ctx context.Context, r CapabilityRef, li
 	return call[PageCapabilityVersion](ctx, c, http.MethodGet, r.path("versions")+query(limit, cursor, nil), nil)
 }
 
-// CreateCapabilityVersion creates a version from an uploaded blob and a manifest, pointing tags at it.
+// CreateCapabilityVersion creates a version from a manifest, its payload to upload next.
 func (c *Client) CreateCapabilityVersion(ctx context.Context, r CapabilityRef, body CreateVersionBody) (CapabilityVersion, error) {
 	return call[CapabilityVersion](ctx, c, http.MethodPost, r.path("versions"), body)
 }
 
-// CreateCapabilityVersionRaw is CreateCapabilityVersion with the manifest as raw JSON, so compc sees fields this client does not know.
-func (c *Client) CreateCapabilityVersionRaw(ctx context.Context, r CapabilityRef, manifest json.RawMessage, tags []string) (CapabilityVersion, error) {
+// CreateCapabilityVersionRaw is CreateCapabilityVersion with the manifest as raw JSON, so compc sees fields this client does
+// not know; latest moves latest to it, replace replaces an existing version, both once its payload is uploaded.
+func (c *Client) CreateCapabilityVersionRaw(ctx context.Context, r CapabilityRef, manifest json.RawMessage, version string, latest, replace bool) (CapabilityVersion, error) {
 	body := struct {
 		Manifest json.RawMessage `json:"manifest"`
-		Tags     []string        `json:"tags"`
-	}{Manifest: manifest, Tags: tags}
+		Version  string          `json:"version"`
+		Latest   bool            `json:"latest,omitempty"`
+		Replace  bool            `json:"replace,omitempty"`
+	}{Manifest: manifest, Version: version, Latest: latest, Replace: replace}
 	return call[CapabilityVersion](ctx, c, http.MethodPost, r.path("versions"), body)
 }
 
@@ -119,14 +122,14 @@ func (c *Client) AbandonCapabilityVersion(ctx context.Context, r CapabilityRef, 
 	return c.do(ctx, http.MethodDelete, r.path("payloads", version), nil, nil)
 }
 
-// GetCapabilityVersion returns the version tag points at, with its manifest.
-func (c *Client) GetCapabilityVersion(ctx context.Context, r CapabilityRef, tag string) (CapabilityVersion, error) {
-	return call[CapabilityVersion](ctx, c, http.MethodGet, r.path("versions", tag), nil)
+// GetCapabilityVersion returns the version ref (a version string or latest) names, with its manifest.
+func (c *Client) GetCapabilityVersion(ctx context.Context, r CapabilityRef, ref string) (CapabilityVersion, error) {
+	return call[CapabilityVersion](ctx, c, http.MethodGet, r.path("versions", ref), nil)
 }
 
-// ReadCapabilityPayload streams the tar.gz payload of the version tag points at; the caller closes it.
-func (c *Client) ReadCapabilityPayload(ctx context.Context, r CapabilityRef, tag string) (io.ReadCloser, error) {
-	return c.raw(ctx, r.path("versions", tag, "payload"))
+// ReadCapabilityPayload streams the tar.gz payload of the version ref names; the caller closes it.
+func (c *Client) ReadCapabilityPayload(ctx context.Context, r CapabilityRef, ref string) (io.ReadCloser, error) {
+	return c.raw(ctx, r.path("versions", ref, "payload"))
 }
 
 // ReadCapabilityVersionPayload streams the tar.gz payload of a version by id of the tenant's or the platform's capabilities; the caller closes it.
@@ -134,34 +137,47 @@ func (c *Client) ReadCapabilityVersionPayload(ctx context.Context, tenant, versi
 	return c.raw(ctx, "/api/tenants/"+url.PathEscape(tenant)+"/capability-versions/"+url.PathEscape(version)+"/payload")
 }
 
-// DeleteCapabilityVersion deletes the version tag points at, with all its tags.
-func (c *Client) DeleteCapabilityVersion(ctx context.Context, r CapabilityRef, tag string) error {
-	return c.do(ctx, http.MethodDelete, r.path("versions", tag), nil, nil)
+// DeleteCapabilityVersion deletes the version ref names, with its payload.
+func (c *Client) DeleteCapabilityVersion(ctx context.Context, r CapabilityRef, ref string) error {
+	return c.do(ctx, http.MethodDelete, r.path("versions", ref), nil, nil)
 }
 
-// SetCapabilityTag points tag at the version from points at.
-func (c *Client) SetCapabilityTag(ctx context.Context, r CapabilityRef, tag, from string) (CapabilityVersion, error) {
-	return call[CapabilityVersion](ctx, c, http.MethodPut, r.path("tags", tag), SetTagBody{From: from})
+// SetCapabilityLatest points latest at version.
+func (c *Client) SetCapabilityLatest(ctx context.Context, r CapabilityRef, version string) (CapabilityVersion, error) {
+	return call[CapabilityVersion](ctx, c, http.MethodPut, r.path("latest"), SetLatestBody{Version: version})
 }
 
-// ReviewCapabilityVersion marks the version tag names reviewed, so workers may approve their own revisions pinning it (developer).
-func (c *Client) ReviewCapabilityVersion(ctx context.Context, r CapabilityRef, tag string) (CapabilityVersion, error) {
-	return call[CapabilityVersion](ctx, c, http.MethodPost, r.path("versions", tag, "review"), nil)
+// ReviewCapabilityVersion marks the version ref names reviewed, so workers may approve their own revisions pinning it (developer).
+func (c *Client) ReviewCapabilityVersion(ctx context.Context, r CapabilityRef, ref string) (CapabilityVersion, error) {
+	return call[CapabilityVersion](ctx, c, http.MethodPost, r.path("versions", ref, "review"), nil)
 }
 
-// DeleteCapabilityTag removes a tag; its version goes too when no tag is left and no revision pins it.
-func (c *Client) DeleteCapabilityTag(ctx context.Context, r CapabilityRef, tag string) error {
-	return c.do(ctx, http.MethodDelete, r.path("tags", tag), nil, nil)
-}
-
-// ForkCapabilityVersion copies the manifest and payload of the version from names ([platform:|tenant:]slug@tag) into a new version with tags.
-func (c *Client) ForkCapabilityVersion(ctx context.Context, r CapabilityRef, from string, tags []string) (CapabilityVersion, error) {
+// ForkCapabilityVersion copies the manifest and payload of the version from names ([platform:|tenant:]slug@version) into
+// a new version with version string version.
+func (c *Client) ForkCapabilityVersion(ctx context.Context, r CapabilityRef, from, version string) (CapabilityVersion, error) {
 	// Through stream, as compc copies the payload before answering.
-	res, err := c.send(ctx, c.stream, http.MethodPost, r.path("fork"), ForkBody{From: from, Tags: &tags})
+	res, err := c.send(ctx, c.stream, http.MethodPost, r.path("fork"), ForkBody{From: from, Version: version})
 	if err != nil {
 		return CapabilityVersion{}, err
 	}
 	var v CapabilityVersion
 	err = json.NewDecoder(res.Body).Decode(&v)
 	return v, errors.Join(err, res.Body.Close())
+}
+
+// GetPlatformUpdates compares agora's built-in capabilities and integration templates with the platform's.
+func (c *Client) GetPlatformUpdates(ctx context.Context) (PlatformUpdates, error) {
+	return call[PlatformUpdates](ctx, c, http.MethodGet, "/api/platform/updates", nil)
+}
+
+// ImportPlatformUpdates imports items from agora, or every new and updated one when items is empty.
+func (c *Client) ImportPlatformUpdates(ctx context.Context, items []ImportItem) (ImportResults, error) {
+	// Through stream, as compc downloads the payloads before answering.
+	res, err := c.send(ctx, c.stream, http.MethodPost, "/api/platform/updates/import", ImportUpdatesBody{Items: &items})
+	if err != nil {
+		return ImportResults{}, err
+	}
+	var out ImportResults
+	err = json.NewDecoder(res.Body).Decode(&out)
+	return out, errors.Join(err, res.Body.Close())
 }

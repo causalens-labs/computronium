@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Songmu/prompter"
@@ -187,6 +188,10 @@ func login(ctx context.Context, a answers) (string, error) {
 	if resp.code == http.StatusUnauthorized {
 		return "", errBadLogin
 	}
+	if resp.code == http.StatusForbidden {
+		return "", errors.New("password login is off for the admin's tenant, which signs in with SSO: get a recovery link " +
+			"(compc_service recovery-link) and turn password login back on, see https://computronium.causalens.com/docs/single-sign-on.html")
+	}
 	if resp.code != http.StatusNoContent {
 		return "", fmt.Errorf("login: %d: %s", resp.code, resp.body)
 	}
@@ -275,18 +280,40 @@ func setupCompc(ctx context.Context, a answers) (string, error) {
 
 // compcCLI runs the bundled compc CLI as the admin, its output appended to log; a 409 answer wraps errConflict.
 func compcCLI(ctx context.Context, bundle, token string, log io.Writer, stdin string, args ...string) error {
+	_, err := compcOutput(ctx, bundle, token, log, stdin, args...)
+	return err
+}
+
+// compcOutput is compcCLI that also returns the CLI's stdout.
+func compcOutput(ctx context.Context, bundle, token string, log io.Writer, stdin string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, filepath.Join(bundle, "bin", "compc"), args...) // #nosec G204 -- the bundled CLI.
 	cmd.Env = append(baseEnv(), "COMPC_URL="+compcURL, "COMPC_TOKEN="+token)
-	var out bytes.Buffer
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewBufferString(stdin), io.MultiWriter(log, &out), io.MultiWriter(log, &out)
+	// exec copies stdout and stderr in two goroutines; both write out and log, so one lock serializes them.
+	var out, stdout bytes.Buffer
+	var mu sync.Mutex
+	cmd.Stdin = bytes.NewBufferString(stdin)
+	cmd.Stdout = lockedWriter{&mu, io.MultiWriter(log, &out, &stdout)}
+	cmd.Stderr = lockedWriter{&mu, io.MultiWriter(log, &out)}
 	if err := cmd.Run(); err != nil {
 		last := lastLine(out.String())
 		if strings.Contains(last, "returned 409 ") {
 			err = errConflict
 		}
-		return fmt.Errorf("compc %s %s: %w (%s)", args[0], args[1], err, last)
+		return stdout.String(), fmt.Errorf("compc %s %s: %w (%s)", args[0], args[1], err, last)
 	}
-	return nil
+	return stdout.String(), nil
+}
+
+// lockedWriter writes to w holding mu.
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p) //nolint:wrapcheck // a pass-through writer.
 }
 
 // lastLine is s's last non-empty line, such as the CLI's error.
@@ -330,13 +357,47 @@ func seed(ctx context.Context, bundle string, env map[string]string, log *os.Fil
 	return nil
 }
 
-// push pushes the bundle's files matching glob with the compc command cmd: capabilities skip unchanged versions and replace changed ones, templates are replaced.
-func push(ctx context.Context, bundle, token string, log *os.File, what, glob string, cmd ...string) error {
-	begin("setup", "pushing %s", what)
-	paths, err := filepath.Glob(filepath.Join(bundle, glob))
-	if err != nil || len(paths) == 0 {
-		return finish("", errors.Join(fmt.Errorf("no bundled %s in %s", what, bundle), err), "")
+// pushCompcSkill pushes the bundled compc skill capability, which documents this release's compc CLI, as the platform's
+// latest. --force: the bundle owns its version, so another payload at it (a dev build) replaces it.
+func pushCompcSkill(ctx context.Context, bundle, token string, log *os.File) error {
+	begin("setup", "pushing the compc skill")
+	err := compcCLI(ctx, bundle, token, log, "", "capabilities", "push", "--platform", "--force", filepath.Join(bundle, "capabilities", "compc"))
+	return finish("", err, log.Name())
+}
+
+// importLater says where a platform admin imports what a start did not.
+const importLater = "a platform admin imports them later from Admin > Updates (or compc platform updates import)"
+
+// importFromAgora imports agora's new and updated capabilities and integration templates as Admin > Updates' "Import
+// all" does, on every start. Agora off or unreachable, or a row failing, is a warning, so the start goes on; only a stop
+// (ctx done) fails.
+func importFromAgora(ctx context.Context, bundle string, env map[string]string, log *os.File) error {
+	begin("setup", "importing capabilities and integration templates")
+	if url, set := env["COMPC_AGORA_URL"]; set && url == "" {
+		say("skipped (COMPC_AGORA_URL is empty)")
+		say("warning: no capabilities or integration templates were imported; %s", importLater)
+		return nil
 	}
-	err = compcCLI(ctx, bundle, token, log, "", append(cmd, paths...)...)
-	return finish(strconv.Itoa(len(paths)), err, log.Name())
+	out, err := compcOutput(ctx, bundle, env[keyCompcToken], log, "", "platform", "updates", "import")
+	if ctx.Err() != nil {
+		return finish("", errors.Join(err, ctx.Err()), log.Name())
+	}
+	if err != nil {
+		_ = finish("", err, log.Name()) //nolint:errcheck // a warning: setup goes on.
+		say("warning: not every capability and integration template was imported; the next start tries again, or %s", importLater)
+		return nil
+	}
+	return finish(importedCounts(out), nil, "")
+}
+
+// importedCounts counts the capabilities and templates in compc platform updates import's output lines, such as
+// "capability gh@2 imported" and "template github imported".
+func importedCounts(out string) string {
+	n := map[string]int{}
+	for line := range strings.Lines(out) {
+		if fields := strings.Fields(line); len(fields) == 3 && fields[2] == "imported" {
+			n[fields[0]]++
+		}
+	}
+	return fmt.Sprintf("%d capabilities, %d integration templates imported", n["capability"], n["template"])
 }

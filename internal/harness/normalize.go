@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/causalens-labs/computronium/internal/modelproviders"
 )
 
 // parsed is what a turn's raw harness output says, before the process outcome is known.
@@ -208,6 +210,31 @@ func blockText(content json.RawMessage) string {
 }
 
 var authFailure = regexp.MustCompile(`(?i)(not logged in|log ?in|authenticat|unauthori[sz]ed|api key|credential|forbidden)`)
+
+// placeholderRefused is smolvm's proxy refusing a request whose body holds a credential placeholder: it substitutes
+// headers only.
+var placeholderRefused = regexp.MustCompile(`(?i)body substitution is disabled`)
+
+// PlaceholderMessage starts the error of a turn whose model request the proxy refused for a credential placeholder.
+const PlaceholderMessage = "the context contained a credential placeholder"
+
+// IsPlaceholderError reports whether e is a turn's model request refused for a credential placeholder.
+func IsPlaceholderError(e *Error) bool {
+	return e != nil && strings.HasPrefix(e.Message, PlaceholderMessage)
+}
+
+// placeholderError explains a proxy refusal of a credential placeholder in the request body. A pi session's next request
+// goes through, as its scrub extension removes placeholders from every request, so it is retriable; other harnesses keep
+// the placeholder in their history, so their session keeps failing. Other errors stay.
+func placeholderError(harness string, e *Error) *Error {
+	if e == nil || !placeholderRefused.MatchString(e.Message) {
+		return e
+	}
+	if harness == modelproviders.HarnessPi {
+		return &Error{Message: PlaceholderMessage + "; it was removed, so a retry goes through (" + e.Message + ")", Retriable: true}
+	}
+	return &Error{Message: PlaceholderMessage + " (e.g. printed by env), which " + harness + " keeps in this session, so its turns keep failing; the next run with --resume-latest starts a new session (" + e.Message + ")", Retriable: false}
+}
 
 var transientFailure = regexp.MustCompile(`(?i)(rate limit|overloaded|timed? ?out|temporar|unavailable|connection|reconnect)`)
 

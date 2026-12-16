@@ -1,5 +1,12 @@
 # sandbox_service changelog
 
+## 2026.12.16
+
+### Changed
+
+- Base image layers are cached by digest; a cached image is used for 7 days without the registry, then refreshed and
+  pruned.
+
 ## 2026.12.15
 
 ### Changed

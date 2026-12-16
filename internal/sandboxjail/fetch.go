@@ -2,9 +2,12 @@ package sandboxjail
 
 import (
 	"archive/tar"
+	"bytes"
 	"cmp"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -150,27 +153,32 @@ func (g *registry) manifest(ctx context.Context, ref string) (manifest, error) {
 	return m, nil
 }
 
+// cacheTTL is how long a cached manifest is used without asking the registry, and how long an unused cache file is kept.
+const cacheTTL = 7 * 24 * time.Hour
+
 // Fetch extracts the linux/amd64 image of ref into dir, layer by layer with whiteouts, keeping owners (needs root).
-func Fetch(ctx context.Context, ref, dir string) error {
+// A non-empty cache dir keeps each layer by its sha256 digest, checked on use, and ref's manifest: one stored within
+// cacheTTL is used without asking the registry, an older one only when the registry cannot be reached. After a fresh
+// manifest, files unused for cacheTTL are deleted, so the cache freshens up weekly.
+func Fetch(ctx context.Context, ref, dir, cache string) error {
 	g := &registry{ref: parseRef(ref), token: "", client: &http.Client{}} //nolint:exhaustruct_v5,gocritic // stdlib leaf; ctx bounds it.
-	m, err := g.manifest(ctx, g.ref.ref)
+	m, fresh, fetched := manifest{}, false, false                         //nolint:exhaustruct_v5 // filled below
+	var err error
+	if cache != "" {
+		m, fresh = freshManifest(cache, ref)
+	}
+	if !fresh {
+		// Bounded, so a stalled registry reaches the cached manifest rather than hanging the build.
+		rctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		m, err = g.resolve(rctx)
+		cancel()
+		fetched = err == nil
+		if !fetched && cache != "" {
+			m, err = cachedManifest(cache, ref, err)
+		}
+	}
 	if err != nil {
 		return err
-	}
-	if len(m.Manifests) > 0 {
-		digest := ""
-		for _, d := range m.Manifests {
-			if d.Platform.OS == "linux" && d.Platform.Architecture == "amd64" {
-				digest = d.Digest
-				break
-			}
-		}
-		if digest == "" {
-			return errors.New("no linux/amd64 manifest")
-		}
-		if m, err = g.manifest(ctx, digest); err != nil {
-			return err
-		}
 	}
 	if err = os.MkdirAll(dir, 0o755); err != nil { // #nosec G301 -- a root filesystem's /.
 		return fmt.Errorf("create root: %w", err)
@@ -180,15 +188,167 @@ func Fetch(ctx context.Context, ref, dir string) error {
 		return fmt.Errorf("resolve root: %w", err)
 	}
 	for _, l := range m.Layers {
-		resp, err := g.get(ctx, "/blobs/"+l.Digest, "*/*")
+		if err = g.layer(ctx, l.Digest, dir, cache); err != nil {
+			return fmt.Errorf("layer %s: %w", l.Digest, err)
+		}
+	}
+	if !fetched || cache == "" {
+		return nil
+	}
+	// Stored once all its layers are cached, so the fallback never names a layer the cache lacks.
+	if err = storeManifest(cache, ref, m); err != nil {
+		return err
+	}
+	pruneCache(cache, time.Now().Add(-cacheTTL))
+	return nil
+}
+
+// freshManifest returns ref's cached manifest when it was stored within cacheTTL.
+func freshManifest(cache, ref string) (manifest, bool) {
+	var m manifest
+	info, err := os.Stat(manifestPath(cache, ref))
+	if err != nil || time.Since(info.ModTime()) > cacheTTL {
+		return m, false
+	}
+	data, err := os.ReadFile(manifestPath(cache, ref)) // #nosec G304 -- a hash under the cache dir.
+	if err != nil || json.Unmarshal(data, &m) != nil {
+		return m, false
+	}
+	return m, true
+}
+
+// pruneCache deletes the cache's manifests, layers and leftover temp files last written or used before cutoff; a file
+// it fails to delete stays for the next prune.
+func pruneCache(cache string, cutoff time.Time) {
+	for _, sub := range []string{"manifests", "blobs"} {
+		entries, _ := os.ReadDir(filepath.Join(cache, sub)) //nolint:errcheck // a missing dir has nothing to prune
+		for _, e := range entries {
+			if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+				os.Remove(filepath.Join(cache, sub, e.Name())) //nolint:errcheck,gosec // best effort, see above
+			}
+		}
+	}
+}
+
+// resolve fetches the image manifest of g's ref, through its index's linux/amd64 entry if it is an index.
+func (g *registry) resolve(ctx context.Context) (manifest, error) {
+	m, err := g.manifest(ctx, g.ref.ref)
+	if err != nil || len(m.Manifests) == 0 {
+		return m, err
+	}
+	for _, d := range m.Manifests {
+		if d.Platform.OS == "linux" && d.Platform.Architecture == "amd64" {
+			return g.manifest(ctx, d.Digest)
+		}
+	}
+	return m, errors.New("no linux/amd64 manifest")
+}
+
+// manifestPath is where cache keeps ref's last manifest.
+func manifestPath(cache, ref string) string {
+	sum := sha256.Sum256([]byte(ref))
+	return filepath.Join(cache, "manifests", hex.EncodeToString(sum[:])+".json")
+}
+
+// storeManifest keeps ref's manifest m in cache.
+func storeManifest(cache, ref string, m manifest) error {
+	data, err := json.Marshal(m)
+	if err != nil {
+		return fmt.Errorf("encode manifest: %w", err)
+	}
+	return writeAtomic(manifestPath(cache, ref), bytes.NewReader(data), "")
+}
+
+// cachedManifest returns ref's stored manifest, as fetching it failed with err, or err when none is stored.
+func cachedManifest(cache, ref string, err error) (manifest, error) {
+	var m manifest
+	data, rerr := os.ReadFile(manifestPath(cache, ref)) // #nosec G304 -- a hash under the cache dir.
+	if rerr != nil {
+		return m, err
+	}
+	if jerr := json.Unmarshal(data, &m); jerr != nil {
+		return m, errors.Join(err, fmt.Errorf("decode cached manifest: %w", jerr))
+	}
+	fmt.Fprintf(os.Stderr, "fetch: registry unreachable, using the cached manifest of %s: %v\n", ref, err) //nolint:errcheck // a note in the build log
+	return m, nil
+}
+
+// layer extracts the layer blob digest into dir: from cache when it holds it, else downloaded (into cache when set).
+func (g *registry) layer(ctx context.Context, digest, dir, cache string) error {
+	hexDigest, ok := strings.CutPrefix(digest, "sha256:")
+	if cache == "" || !ok || len(hexDigest) != sha256.Size*2 || strings.Trim(hexDigest, "0123456789abcdef") != "" {
+		resp, err := g.get(ctx, "/blobs/"+digest, "*/*")
 		if err != nil {
 			return err
 		}
-		err = extractLayer(resp.Body, dir)
+		defer resp.Body.Close() //nolint:errcheck // read to the end or failed already
+		return extractLayer(resp.Body, dir)
+	}
+	path := filepath.Join(cache, "blobs", hexDigest)
+	// Checked again on use: the cache may be shared (CI's volume serves every PR), so a planted blob is downloaded anew.
+	if fileSHA256(path) != hexDigest {
+		resp, err := g.get(ctx, "/blobs/"+digest, "*/*")
+		if err != nil {
+			return err
+		}
+		err = writeAtomic(path, resp.Body, hexDigest)
 		resp.Body.Close() //nolint:errcheck,gosec // read to the end or failed already
 		if err != nil {
-			return fmt.Errorf("layer %s: %w", l.Digest, err)
+			return err
 		}
+	}
+	// Marked used, so pruning keeps the layers of cached manifests.
+	now := time.Now()
+	os.Chtimes(path, now, now) //nolint:errcheck,gosec // a missed mark only costs a download
+	f, err := os.Open(path)    // #nosec G304 -- a checked digest under the cache dir.
+	if err != nil {
+		return fmt.Errorf("open cached layer: %w", err)
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	return extractLayer(f, dir)
+}
+
+// fileSHA256 is path's sha256 in hex, or "" when it cannot be read.
+func fileSHA256(path string) string {
+	f, err := os.Open(path) // #nosec G304 -- a checked digest under the cache dir.
+	if err != nil {
+		return ""
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	h := sha256.New()
+	if _, err = io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// writeAtomic writes r to path through a temp file renamed into place, refusing it unless its sha256 is wantHex (when set).
+func writeAtomic(path string, r io.Reader, wantHex string) (err error) {
+	if err = os.MkdirAll(filepath.Dir(path), 0o755); err != nil { // #nosec G301 -- a cache of public images.
+		return fmt.Errorf("create cache dir: %w", err)
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create cache file: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			os.Remove(f.Name()) //nolint:errcheck,gosec // best effort; the error is err
+		}
+	}()
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(f, h), r)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("write cache file: %w", err)
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); wantHex != "" && got != wantHex {
+		return fmt.Errorf("digest mismatch: got sha256:%s", got)
+	}
+	if err = os.Rename(f.Name(), path); err != nil {
+		return fmt.Errorf("store cache file: %w", err)
 	}
 	return nil
 }

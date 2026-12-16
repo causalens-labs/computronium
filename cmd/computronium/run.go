@@ -137,12 +137,11 @@ func run(ctx context.Context, dir string) error {
 			return err
 		}
 	}
-	// Warnings: Computronium runs without them, and the next start pushes again. Templates refer to capabilities, so those go first.
-	tok := env[keyCompcToken]
-	// --force: the bundle owns its platform capabilities, so a changed one replaces the version an older bundle pushed.
-	_ = push(ctx, bundle, tok, setupLog, "capabilities", "capabilities/*", "capabilities", "push", "--platform", "--force") //nolint:errcheck // printed on its progress line.
-	_ = push(ctx, bundle, tok, setupLog, "integration templates", "integrations/*.json",                                    //nolint:errcheck // printed on its progress line.
-		"integrations", "templates", "push", "--platform")
+	// A warning: the compc skill documents this release's compc, so it goes before agora's, whose import leaves it out.
+	_ = pushCompcSkill(ctx, bundle, env[keyCompcToken], setupLog) //nolint:errcheck // printed on its progress line.
+	if err = importFromAgora(ctx, bundle, env, setupLog); err != nil {
+		return err
+	}
 	printReady(env[keyListen], dir, secretsPath, start, first)
 	<-ctx.Done()
 	return nil

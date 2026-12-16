@@ -4,6 +4,8 @@ For platform admins and developers, not for a lane run. Every command's `--help`
 The CLI reads `COMPC_URL` and `COMPC_TOKEN` (a personal access token, `cpt_...`). Personal tokens are made in the web
 UI, which compc_service serves at `/`, or with `compc login USERNAME`: it prompts for the password in a terminal, or reads
 it from stdin (`compc login admin < password_file > token_file`), and prints a new token.
+`compc login` also takes the user's email. Users without a password, or in a tenant with password login off, make their
+token on the web UI's account page.
 
 ## Claim a fresh Computronium
 
@@ -25,8 +27,8 @@ compc nodes register box --kind infra --url http://127.0.0.1:8040 < sandbox_admi
 compc nodes register store --kind storage --url http://127.0.0.1:8050 < satchelfs_admin_token.txt
 compc nodes connect box ops && compc nodes connect store ops
 compc platform config set-blob-store --node store --group compc-blobs   # pushes are refused until set
-compc capabilities push --platform assets/*/capabilities/*              # every brick of the repo's assets/
-compc integrations templates push --platform assets/*/integrations/*.json
+compc capabilities push --platform --force ~/computronium/app/capabilities/compc  # the release's compc skill
+compc platform updates import                                           # capabilities and templates from agora
 compc platform config get                                               # worker defaults, loaded from COMPC_RUNTIME_DIR
 ```
 
@@ -39,17 +41,47 @@ compc platform config get                                               # worker
   (model, tiny model, capabilities, integrations, size), see [workers.md](workers.md). Each fills only a field the
   creator leaves out; the tenant's capabilities go after these.
 
+## Updates from agora
+
+Agora hosts the built-in capabilities and templates; the launcher imports new and updated ones on every start. Compare and import
+them (off when `COMPC_AGORA_URL` is empty):
+
+```sh
+compc platform updates                     # KIND SLUG PLATFORM AGORA STATUS
+compc platform updates import              # every new, update_available or changed row
+compc platform updates import git template:github
+```
+
+A capability imports as `compc capabilities push --platform` would: agora's version string, made `latest`, reviewed.
+`compc`, this skill, comes with each Computronium release (the installer pushes it on every start), so an import of
+everything leaves it out: `compc platform updates import compc` imports it. `platform_newer` (latest never moves back) and `conflict` (that version here with another payload) are
+skipped; nothing is deleted. Agora offers each capability's newest version whose `min_compc_version` this compc meets.
+The web UI's Admin > Updates does the same.
+
 ## Tenants and users
 
 A platform admin creates tenants and their first admin; a tenant's admins then manage its users up to their own role.
-Passwords come from stdin.
+Passwords come from stdin; a user made with `--no-password` signs in only with SSO.
 
 ```sh
 compc tenants create acme --name "Acme"
 compc users create alice --tenant acme --name "Alice" --role admin < alice_password.txt
 compc users update alice --tenant acme --disabled   # also --name, --role, --disabled=false
 compc users set-password alice --tenant acme < new_password.txt   # ends her sessions, keeps her tokens
+compc users create bob --tenant acme --email bob@acme.example --no-password   # SSO only: bob just signs in with SSO
+compc users invite-link bob --tenant acme   # only if the provider doesn't verify emails (Entra) or bob's domain isn't its
+compc users update alice --tenant acme --email alice@acme.example   # --email "" removes it
+compc users recovery-link alice --tenant acme   # platform admin: one-time 15-min sign-in for a user locked out of SSO
 ```
+
+Single sign-on: a platform admin manages a tenant's OIDC providers and their email domains with `compc identity-providers`
+(alias `idp`) `--tenant SLUG`; tenant admins only list them. A tenant admin's `compc tenants config password-login off`
+turns passwords off once an admin has signed in with SSO; while off, the last provider can't be deleted. A first SSO
+login whose verified email is of the provider's domains links to the tenant's user with that email, so no invite is
+needed. An invite for a user with an email takes only a login with that email verified (Entra never verifies: invite
+without email). Without a
+platform admin, the operator runs `compc_service recovery-link USER --tenant SLUG`. Setup and recovery:
+https://computronium.causalens.com/docs/single-sign-on.html
 
 ## Secrets
 

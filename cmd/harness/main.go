@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -44,11 +45,15 @@ Exit codes:
   6  turn timed out
   7  run rejected by --rejection-check (its turn records the reply, see run -h); the harness did not run
   75 turn failed transiently (rate limit, overload, server or transport error): retry later
+A turn a credential proxy refused for a placeholder in its model request (e.g. printed by env) has error JSON code
+credential_placeholder: exit 75 for pi, whose sessions scrub placeholders (as $VAR) from tool output and every
+request, so a retry goes through; exit 5 for the other harnesses, whose session keeps it, so --resume-latest starts a new
+session instead. With --upload-to-compc the posted elements have placeholders replaced the same way.
 
 ` + envconfig.Help[config]()
 
 const example = `  harness run --harness claude --model haiku --system-prompt 'Be terse.' 'Say hi' > session.json
-  compc secrets exec --granted -- harness run --models models.json --model default 'Say hi'   # a models.json model by key
+  compc secrets exec --model-providers -- harness run --models models.json --model default 'Say hi'   # a models.json model by key
   id=$(jq -r .id session.json)
   harness run --resume "$id" 'And again'
   echo 'a long message' | harness run --harness codex --model gpt-5 -`
@@ -185,7 +190,7 @@ func runCommand(manager *harness.Manager, cfg *config) *cobra.Command {
 	var request harness.Request
 	var updates harness.Updates
 	var check harness.Check
-	var inputFile, traceTo, logTo, models, mcpServers string
+	var inputFile, traceTo, logTo, models, mcpServers, mcpSecretsCommand string
 	var cleanup, template, resumeLatest, upload bool
 	var timeout time.Duration
 	var reject rejection
@@ -193,7 +198,7 @@ func runCommand(manager *harness.Manager, cfg *config) *cobra.Command {
 	// rejected is the run's rejection, set by its gate.
 	var rejected *harness.Rejection
 	cmd := &cobra.Command{
-		Use:   "run [--harness NAME] --model MODEL [--models FILE] [--skills SLUG|PATH,...] [--capability-skills] [--capability-mcp] [--mcp-servers CMD] [--lean [--no-tools]] [--effort LEVEL] [--max-tokens N] [--file PATH [--cleanup]] [--template] [--resume ID | --resume-latest [--resume-max-context TOKENS] [--resume-max-age DURATION] [--resume-message TEXT]] [--updates CMD [--updates-interval D] [--updates-max-turns N]] [--check CMD [--check-max-turns N] [--check-failed CMD]] [--rejection-check FILE [--rejection-context CMD]] [MESSAGE|-]",
+		Use:   "run [--harness NAME] --model MODEL [--models FILE] [--skills SLUG|PATH,...] [--capability-skills] [--capability-mcp] [--mcp-servers CMD] [--mcp-secrets-command CMD] [--lean [--no-tools]] [--effort LEVEL] [--max-tokens N] [--file PATH [--cleanup]] [--template] [--resume ID | --resume-latest [--resume-max-context TOKENS] [--resume-max-age DURATION] [--resume-message TEXT]] [--updates CMD [--updates-interval D] [--updates-max-turns N]] [--check CMD [--check-max-turns N] [--check-failed CMD]] [--rejection-check FILE [--rejection-context CMD]] [MESSAGE|-]",
 		Args:  cobra.MaximumNArgs(1),
 		Short: "Run one turn in the foreground and print the session (with its id) when it ends",
 		Long: `Run a turn with a positional message (or - for stdin), or --file PATH, and print the session as JSON when it ends.
@@ -211,7 +216,7 @@ effort of this and later turns, else the session's applies. Only one run holds a
 provider's native one (anthropic claude, openai codex, google and openai-compatible pi). The harness gets the model id (provider/id for pi and opencode), its effort
 param as --effort (--effort is then refused) and, for an openai-compatible provider on pi or opencode, a provider "custom"
 registered per session, its key read from the env key the provider's api_key_env names and its headers' $NAME values likewise. No key is checked: the env configures
-the harness's auth (compc secrets exec --granted adds a worker's), and a missing key fails the turn with the harness's auth
+the harness's auth (compc secrets exec --model-providers adds a worker's), and a missing key fails the turn with the harness's auth
 error. For codex, OPENAI_BASE_URL becomes its openai_base_url config. A "kind": "decision" model of FILE never runs as
 --model: it is called by its key, e.g. by the rejection check. The session keeps the env and provider (model_config, its dir's model.json), so its later turns run as it started, except the effort: a resumed run takes the run's. Without --models,
 --model is passed to the harness as is.
@@ -235,10 +240,13 @@ in dir name order. An unreadable manifest, a path that is not an absolute skill 
 stderr and is skipped; a missing dir adds nothing.
 --capability-mcp (new sessions) runs every mcp_servers[] server of every HARNESS_CAPABILITIES_DIR/*/capability.json,
 each turn of the session (kept in its dir's mcp-servers.json). Each gets its env plus, by name and never by value, each
-key of its capability's secrets set in the run's env (compc secrets exec --granted sets a worker's): claude by an
+key of its capability's secrets set in the run's env (a lane run's has its credential bundles' placeholders, and
+compc secrets exec adds env bundles: run.sh's --model-providers only the model providers'): claude by an
 --mcp-config file, codex by --config mcp_servers.NAME (env_vars), pi by an extension in the session dir registering them
 with direct exposure, opencode by its session config (codemode off). Only codex limits a server to those keys: claude,
-pi and opencode servers inherit the run's whole env, so they see every granted secret. A remote server (url, headers)
+pi and opencode servers inherit the run's whole env, so they see every secret in it. --mcp-secrets-command CMD (new sessions)
+runs a stdio server whose secret keys the env lacks as CMD KEY,... -- COMMAND, so it reads them itself and no other
+process sees them; codex then also passes it the COMPC_*, XDG_STATE_HOME and SSL_CERT_* keys CMD needs: lane runs give 'compc secrets exec --missing-ok --keys'. A remote server (url, headers)
 gets each header naming a secrets key (${KEY} or Authorization's Bearer ${KEY}) set in the run's env by name too: ${KEY}
 for claude and pi, {env:KEY} for opencode, env_http_headers or bearer_token_env_var for codex. Names keep letters,
 digits, _ and -, other characters become _. A server without a command or valid url and headers, or named like an
@@ -392,6 +400,7 @@ the harness binary, can drop it.
 					return err
 				}
 			}
+			request.MCPSecretsCommand = strings.Fields(mcpSecretsCommand)
 			if mcpServers != "" && request.Resume == "" {
 				if request.MCPServers, err = harness.CommandMCPServers(ctx, mcpServers, request.Cwd); err != nil {
 					return err
@@ -497,6 +506,7 @@ the harness binary, can drop it.
 	cmd.Flags().StringSliceVar(&request.Skills, "skills", nil, "comma-separated skill slugs in HARNESS_SKILLS_DIR or paths to skill dirs (repeatable)")
 	cmd.Flags().BoolVar(&request.CapabilitySkills, "capability-skills", false, "also add the skills of the capabilities in HARNESS_CAPABILITIES_DIR (new sessions)")
 	cmd.Flags().BoolVar(&request.CapabilityMCP, "capability-mcp", false, "run the MCP servers of the capabilities in HARNESS_CAPABILITIES_DIR, with their secrets set in the env (new sessions)")
+	cmd.Flags().StringVar(&mcpSecretsCommand, "mcp-secrets-command", "", "command prefixing a stdio MCP server whose secret keys the env lacks, followed by KEY,... -- COMMAND (new sessions)")
 	cmd.Flags().StringVar(&mcpServers, "mcp-servers", "", "shell command printing a JSON array of further MCP servers to run (new sessions)")
 	cmd.Flags().BoolVar(&request.Lean, "lean", false, "replace the harness's coding-agent prompt, tools and ambient context with --system-prompt, a shell and file reading")
 	cmd.Flags().Int64Var(&request.MaxTokens, "max-tokens", 0, "cap the model's output tokens per response: claude CLAUDE_CODE_MAX_OUTPUT_TOKENS, pi and opencode a custom provider's model limit; codex and built-in pi or opencode models warn (0: unset)")
@@ -543,6 +553,7 @@ func interruptible(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 // turnOutcome exits 6 for a timed out turn, 75 for a transiently failed one, 5 for another failed one and 1 for one cancelled by cause.
+// A turn the credential proxy refused for a placeholder in its context is credential_placeholder.
 func turnOutcome(session harness.Session, cause error) error {
 	switch session.Status {
 	case harness.StatusRunning, harness.StatusSucceeded:
@@ -555,7 +566,11 @@ func turnOutcome(session harness.Session, cause error) error {
 		if session.Error.Retriable {
 			code = 75
 		}
-		return exitError{code: code, name: "", err: fmt.Errorf("session %s failed: %s", session.ID, session.Error.Message), session: &session, quiet: false}
+		name := ""
+		if harness.IsPlaceholderError(session.Error) {
+			name = "credential_placeholder"
+		}
+		return exitError{code: code, name: name, err: fmt.Errorf("session %s failed: %s", session.ID, session.Error.Message), session: &session, quiet: false}
 	}
 	return nil
 }

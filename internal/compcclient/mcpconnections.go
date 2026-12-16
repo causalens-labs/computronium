@@ -25,6 +25,11 @@ func (c *Client) CompleteMCPConnection(ctx context.Context, tenant, slug string,
 	return call[MCPConnection](ctx, c, http.MethodPost, apiPath("tenants", tenant, "mcp-connections", slug, "complete"), body)
 }
 
+// UpdateMCPConnection patches an MCP connection's scopes, which apply on its next connect.
+func (c *Client) UpdateMCPConnection(ctx context.Context, tenant, slug string, body UpdateMCPConnectionBody) (MCPConnection, error) {
+	return call[MCPConnection](ctx, c, http.MethodPatch, apiPath("tenants", tenant, "mcp-connections", slug), body)
+}
+
 // ListOAuthClients lists a tenant's OAuth clients.
 func (c *Client) ListOAuthClients(ctx context.Context, tenant string) (OAuthClientList, error) {
 	return call[OAuthClientList](ctx, c, http.MethodGet, apiPath("tenants", tenant, "oauth-clients"), nil)

@@ -24,9 +24,12 @@ const long = `Run Computronium on this machine: its server, its satchelfs storag
 
 The first run creates the state dir, initializes PostgreSQL, generates the encryption key and node tokens into
 secrets.env (0600), and asks for the admin's username and password and whether to listen on localhost or every
-interface. It then creates the admin, registers both nodes and pushes the bundled capabilities and integration
-templates. A first run that stopped part way resumes: steps an earlier run did are skipped, and an existing admin is
-logged in as instead. Later runs start everything again and push changed capabilities and templates.
+interface. It then creates the admin and registers both nodes. A first run that stopped part way resumes: steps an
+earlier run did are skipped, and an existing admin is logged in as instead. Every run, the first too, then pushes the
+bundled compc skill capability (it documents this release's compc CLI; --force, so it is always the bundle's) and imports
+agora's new and updated capabilities and integration templates, as Admin > Updates' "Import all" does, which leaves the
+compc skill out; when agora is unreachable or off (COMPC_AGORA_URL empty in secrets.env), or a row fails, it warns and
+Computronium starts anyway.
 
 Children run in the order PostgreSQL, satchelfs and sandbox, the server (compc_service). Each is restarted when it crashes
 or fails its liveness probe for 40s, and stopped in reverse on Ctrl-C, SIGTERM or a closed terminal (SIGHUP), then

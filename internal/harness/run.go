@@ -41,6 +41,9 @@ type Request struct {
 	CapabilityMCP bool
 	// MCPServers run after the capabilities', each turn of the session (CommandMCPServers gives --mcp-servers').
 	MCPServers []MCPServer
+	// MCPSecretsCommand, when set, prefixes a stdio server's command whose secret keys the env lacks, followed by those
+	// keys comma-joined, -- and the command, so it reads them itself (a lane run's "compc secrets exec --missing-ok --keys").
+	MCPSecretsCommand []string
 	// Lean runs the harness with SystemPrompt instead of its own coding-agent prompt, a shell and file reading as tools, and
 	// no ambient context (context files, user config, bundled skills, web search).
 	Lean bool
@@ -669,10 +672,10 @@ func outcome(session Session, runErr error, exitCode *int, p parsed, stderr stri
 		missing := errors.Is(runErr, exec.ErrNotFound) || errors.Is(runErr, fs.ErrNotExist)
 		return StatusFailed, &Error{Message: detail(runErr.Error()), Retriable: !missing}
 	case p.err != nil:
-		return StatusFailed, p.err
+		return StatusFailed, placeholderError(session.Harness, p.err)
 	case *exitCode != 0:
 		msg := detail(fmt.Sprintf("%s exited with code %d", session.Harness, *exitCode))
-		return StatusFailed, &Error{Message: msg, Retriable: retriable(0, msg)}
+		return StatusFailed, placeholderError(session.Harness, &Error{Message: msg, Retriable: retriable(0, msg)})
 	case !p.completed:
 		return StatusFailed, &Error{Message: detail(session.Harness + " exited without finishing the turn"), Retriable: true}
 	case runErr != nil:

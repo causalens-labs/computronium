@@ -2,14 +2,14 @@
 
 A capability is one thing a worker's image gets: a tool's install, its skill, its MCP servers, a background service,
 contexts a user attaches to a message. Models are not capabilities: model providers serve them ([models.md](models.md)).
-`compc capabilities --help` documents refs, tags and who may push. The platform's own are in the repo's
-`assets/<brick>/capabilities/<slug>/`, good examples to check out.
+`compc capabilities --help` documents refs, versions, `latest` and who may push. The platform's own make good examples:
+`compc capabilities checkout SLUG@latest` unpacks one.
 
 ## Layout
 
 ```
 <slug>/
-  asset.json       {"name", "description", "version"}: what search shows; not packed
+  asset.json       {"name", "description", "version"[, "min_compc_version"]}: what search shows; not packed
   capability.json  the manifest: skills, mcp_servers, dependencies, contexts, secrets, egress_hosts
                    (`compc capabilities get REF` shows one)
   install.sh       optional, run as root at image build after every payload is unpacked, in ref order
@@ -29,7 +29,7 @@ contexts a user attaches to a message. Models are not capabilities: model provid
   service's `export`, an MCP server's `env`, or a wrapper script on `PATH`.
 - **mcp_servers**: each `{"name", "command", "env"}` is a stdio MCP server harness gives the run's claude, codex, pi or
   opencode session, `command` as argv. Its env has its `env` and each of the capability's `secrets` keys the run's env
-  sets, and under claude, pi or opencode the rest of the run's env too, every granted secret included. `{"name", "url",
+  sets, and under claude, pi or opencode the rest of the run's env too (in a lane run, the model providers' keys and credential placeholders; a server whose keys that env lacks reads them itself, through `harness run --mcp-secrets-command`). `{"name", "url",
   "headers"}` is a remote one (a GitHub PAT, a Linear key, a gateway's key): a header value is a literal without `$`,
   `{` or `}`, `${KEY}`, or `Bearer ${KEY}` for `Authorization`, `KEY` one of its `secrets`, passed by name only. Put the
   key in a credential whose `--host` is the server's host, list that host in the manifest's `egress_hosts`, and use
@@ -113,7 +113,7 @@ Then name the pushed version in a revision's `sandbox.capabilities`: `compc self
 add-capability tenant:pg@N -m TEXT`. Name your versions by number: your pushes do not move `latest`. An edited payload at a
 version that exists is refused, so each edit raises `asset.json`'s version.
 
-A ref names the version its tag points at when the image builds. A member's version waits for a developer's review
+A ref names its version (or `latest`'s) when the image builds. A member's version waits for a developer's review
 (`compc capabilities review tenant:pg@N`) before a worker approves its own revision naming it, and a build refuses it
-until then. The image rebuilds when refs change (a moved tag alone needs `compc workers rebuild-image`), and a failed
+until then. The image rebuilds when refs change (a moved `latest` or a replaced version alone needs `compc workers rebuild-image`), and a failed
 build's log shows the failing install or service check.

@@ -36,7 +36,7 @@ Never ask for a secret value in the thread or take one to set with `--set` or `c
 in Computronium. Those commands are for values you already hold in a file, e.g. a key you generated.
 
 `worker.yaml`'s `integrations` lists your tenant's integration slugs. The save that adds one adds its capabilities the
-config lacks (at any tag), after the dependencies they lack. The save that removes one drops them unless another
+config lacks (at any version), after the dependencies they lack. The save that removes one drops them unless another
 listed integration brings them; dependencies stay. Approval grants the secrets and MCP connections of every listed
 integration, so any change to the list needs a developer. A proposal naming a deleted integration cannot be approved.
 
@@ -62,7 +62,7 @@ revision or a rebuild. Kinds:
   `compc secrets get` or `exec`. Nobody else does, developers included.
 - `credential`, with hosts: nobody reads its secret values. Each set secret key reaches a lane run as an env
   var holding a placeholder, which the infra node swaps for the value in request headers of HTTPS calls to its hosts.
-  Its public keys (`compc secrets set --public`) stay real values, which `compc secrets exec --granted` adds.
+  Its public keys (`compc secrets set --public`) stay real values, which `compc secrets exec` adds (`--granted`, or `--keys KEY`).
 - `ssh_key`: one unencrypted `SSH_PRIVATE_KEY` (`ssh-keygen -p -N ''` removes a passphrase). Nobody reads it back;
   Computronium derives `SSH_PUBLIC_KEY` and `SSH_FINGERPRINT`, and signs with it for a granted worker's lane runs
   through `SSH_AUTH_SOCK` (`ssh-add -l` lists them): the private key never enters the VM. A developer creates it
@@ -89,7 +89,8 @@ compc integrations delete github
 ## Templates
 
 A template is what an integration of a kind creates and the wizard pages telling a person where to get each value. The
-platform's come from the repo's `assets/<brick>/integrations/<slug>.json`; developers push their tenant's.
+platform's come from the Computronium update server (**Admin › Updates**); developers push their tenant's.
+`compc integrations templates get REF` prints one.
 
 ```
 compc integrations templates list

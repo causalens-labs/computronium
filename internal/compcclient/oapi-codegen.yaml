@@ -11,6 +11,8 @@ output-options:
           type: string
   include-operation-ids:
     - get-me
+    - get-platform-updates
+    - import-platform-updates
     - update-me
     - list-tenants
     - create-tenant
@@ -18,6 +20,15 @@ output-options:
     - create-user
     - update-user
     - set-user-password
+    - create-invite-link
+    - create-recovery-link
+    - list-identity-providers
+    - create-identity-provider
+    - get-identity-provider
+    - update-identity-provider
+    - delete-identity-provider
+    - get-login-settings
+    - update-login-settings
     - list-tenant-secrets
     - get-tenant-secret
     - update-tenant-secret
@@ -62,6 +73,7 @@ output-options:
     - list-mcp-connections
     - get-mcp-connection
     - connect-mcp-connection
+    - update-mcp-connection
     - complete-mcp-connection
     - list-oauth-clients
     - create-oauth-client
@@ -130,10 +142,8 @@ output-options:
     - read-capability-version-payload
     - delete-tenant-capability-version
     - delete-platform-capability-version
-    - set-tenant-capability-tag
-    - set-platform-capability-tag
-    - delete-tenant-capability-tag
-    - delete-platform-capability-tag
+    - set-tenant-capability-latest
+    - set-platform-capability-latest
     - fork-tenant-capability-version
     - fork-platform-capability-version
     - list-workers
