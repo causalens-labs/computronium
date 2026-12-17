@@ -8,7 +8,9 @@ every worker runs unless it overrides a file. [self_edit.md](self_edit.md) descr
 A revision stores only the worker's own SOP files. At run start Computronium lays them over the platform's default SOP
 files, per path. `sop.env` merges by key: the defaults' lines, then the worker's, the worker's key winning.
 `models.json` and `skills/**` are never inherited. A change to the platform's defaults reaches every worker's next run,
-with no revision or approval. A file the worker overrides stops following them.
+with no revision or approval, except a changed default script (top-level `*.sh`, `*.py`): `compc sop exec` takes those
+from the worker's image (`/usr/local/share/compc/defaults`), so it reaches a worker once its image, flagged out of date,
+is rebuilt. A file the worker overrides stops following them.
 
 - Put a worker's own section in `prompts/job_PERSONA.md`: the default system prompt includes it. Keep the rest.
 - Override a file only when `sop.env` and `job_PERSONA.md` cannot do it: `compc sop cat PATH > ~/proposal/PATH`
@@ -24,6 +26,8 @@ allows, plus `MODEL` as any llm `models.json` key), and these in its environment
 
 - `COMPC_URL`, `COMPC_TOKEN`: the run's worker token, valid only while the run is live.
 - `COMPC_LANE`: the thread's key. `COMPC_REVISION`: the revision, so `compc sop cat` reads this run's files.
+- `COMPC_SOP_DIR`: where `compc sop exec` synced the run's SOP files and runs `run.sh` from: `~/.compc-sop`, or
+  `~/.compc-sop-nested/TENANT-WORKER-REVISION` for a `compc sop exec` inside a run, which leaves the run's own files alone.
 - `COMPC_LANE_ENV`: the lane's env as a JSON object, which `compc sop exec` applies over `sop.env`.
 - `COMPC_IMAGE`: the image and its build, `<image id>.<build>`, changed by every rebuild.
 - `COMPC_RUN_ID`: the run's id, which names its log of compc commands that `compc run check` reads.
@@ -42,7 +46,8 @@ waits for pending uploads, after it.
 
 The default `run.sh` does, in order:
 
-1. `compc sop files ~/.compc-sop` writes the run's SOP files there afresh, inherited ones included. run.sh reads the
+1. `compc sop exec` has synced the run's SOP files to `$COMPC_SOP_DIR` (`~/.compc-sop`; changed files only), inherited
+   ones included; under an older compc, run.sh runs `compc sop files ~/.compc-sop` itself. run.sh reads the
    lane's persona's prompts from them (`prompts/system_"$PERSONA".md` etc., else the `_default` one).
 2. `compc cache restore`, a cold start when there is none. It writes `$COMPC_IMAGE` to `~/.local/state/compc/image`,
    and in a kept VM that holds it restores nothing, as the VM's files are newer, unless given `--cache` or it already
@@ -54,7 +59,7 @@ The default `run.sh` does, in order:
    `<vm>` says which. Its outcome and duration then show in the lane's trace as a `run_setup` row (`--file` test runs
    leave none). Writing one: [vm.md](vm.md#setupsh).
 4. `compc secrets exec --model-providers -- harness run --harness "$HARNESS" --model "$MODEL" ...` (an empty `HARNESS` runs
-   the model's own harness) with `--models ~/.compc-sop/models.json`, so the model provider's key is in its environment
+   the model's own harness) with `--models "$COMPC_SOP_DIR/models.json"`, so the model provider's key is in its environment
    and no other granted secret: the agent's commands inherit it, so one needing another secret names its keys
    (`compc secrets exec --keys EXAMPLE -- CMD`, or a bundle: `compc secrets exec REF -- CMD`). A capability's stdio MCP
    server whose keys the environment lacks starts as `compc secrets exec --missing-ok --keys KEY,... -- COMMAND`
@@ -72,7 +77,7 @@ The default `run.sh` does, in order:
      They go through Computronium's proxy with the run token, so the provider's tokens never reach the sandbox. A
      changed set of servers starts a new session.
    - `--resume-latest` continues the lane's last harness session, which the cache keeps.
-   - `--rejection-check FILE`, only when `~/.compc-sop/rejection_check.yaml` exists, asks a decision
+   - `--rejection-check FILE`, only when `$COMPC_SOP_DIR/rejection_check.yaml` exists, asks a decision
      model a yes/no question before the model runs; yes rejects the run: [rejection_check.md](rejection_check.md).
    - `--check CMD`, unused by default, runs CMD when the model stops and sends its output back until it succeeds. In a
      lane run every compc command appends its name and success, without args, to

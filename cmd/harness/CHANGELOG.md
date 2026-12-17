@@ -1,5 +1,11 @@
 # harness changelog
 
+## 2026.12.17
+
+### Changed
+
+- With a placeholder `CODEX_ACCESS_TOKEN`, codex runs on ChatGPT's Codex backend with the token as its bearer.
+
 ## 2026.12.16
 
 ### Changed

@@ -8,14 +8,13 @@ import (
 	"time"
 
 	"github.com/causalens-labs/computronium/internal/sandboxdb"
-	"github.com/causalens-labs/computronium/internal/sandboxdb/gen"
 )
 
 // VM is a VM holding host capacity: a build's, a running command's, or one a keyed command kept.
 type VM struct {
 	ID        string     `json:"id"                   doc:"The running command's id, the image's for a build, else the kept VM's"`
 	Kind      string     `json:"kind"                 enum:"build,command"`
-	State     string     `json:"state"                enum:"active,idle,stopped" doc:"active: a build or command runs in it. idle: running with nothing to run, kept for its key's next command. stopped: shut down to make room, only its disk kept"`
+	State     string     `json:"state"                enum:"active,idle,stopping,stopped" doc:"active: a build or command runs in it. idle: running with nothing to run, kept for its key's next command. stopping: shutting down, keeping its disk. stopped: shut down to make room, only its disk kept"`
 	ImageID   string     `json:"image_id"`
 	Key       string     `json:"key,omitempty"        doc:"The keep key it serves or is kept for"`
 	Resources Resources  `json:"resources"            doc:"Its size; stopped, it holds only its disk"`
@@ -68,11 +67,11 @@ func (s *Service) listVMs(ctx context.Context, _ *struct{}) (*struct{ Body vmLis
 		}
 	}
 	for _, sb := range kept {
-		if state := keptState(sb); state != "" && !running[sb.ID] {
+		if state := keptState(sb.State); state != "" && !running[sb.ID] {
 			items = append(items, VM{ID: sb.ID, Kind: "command", State: state, ImageID: sb.ImageID, Key: sb.Key, Resources: sandboxView(sb).Resources, Since: parseTime(sb.LastUsed), ExpiresAt: parseNullTime(sb.ExpiresAt)})
 		}
 	}
-	rank := map[string]int{"active": 0, "idle": 1, "stopped": 2}
+	rank := map[string]int{"active": 0, "idle": 1, "stopping": 2, "stopped": 3}
 	slices.SortFunc(items, func(a, b VM) int {
 		return cmp.Or(cmp.Compare(rank[a.State], rank[b.State]), b.Since.Compare(a.Since), cmp.Compare(a.ID, b.ID))
 	})
@@ -80,6 +79,6 @@ func (s *Service) listVMs(ctx context.Context, _ *struct{}) (*struct{ Body vmLis
 }
 
 // keptState is a kept VM's state as a VM, empty while busy or being removed.
-func keptState(sb gen.Sandbox) string {
-	return map[string]string{sandboxdb.SandboxStandby: "idle", sandboxdb.SandboxStopping: "idle", sandboxdb.SandboxStopped: "stopped"}[sb.State]
+func keptState(state string) string {
+	return map[string]string{sandboxdb.SandboxStandby: "idle", sandboxdb.SandboxStopping: "stopping", sandboxdb.SandboxStopped: "stopped"}[state]
 }

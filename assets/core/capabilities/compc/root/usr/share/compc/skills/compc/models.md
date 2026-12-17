@@ -159,7 +159,7 @@ An openai provider, for codex:
 | Gateway | `CODEX_API_KEY` | `OPENAI_BASE_URL` | the gateway's host |
 
 - Access token: a workspace owner enables access tokens (ChatGPT, Workspace settings, Permissions & roles), then the
-  admin console's Access tokens, scope Codex, up to 90 days. It lists no models: create classes by hand. A personal
+  admin console's Access tokens, scope Codex, up to 90 days. Discover adds the Codex models your plan offers. A personal
   ChatGPT login does not work: it refreshes itself.
 - API key: platform.openai.com/api-keys, in the project that should pay.
 

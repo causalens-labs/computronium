@@ -110,6 +110,11 @@ func (c *Client) ResetLaneVM(ctx context.Context, tenant, worker, lane string) e
 	return c.do(ctx, http.MethodDelete, lanePath(tenant, worker, lane, "vm"), nil, nil)
 }
 
+// StopLaneVM shuts down the VM a lane's runs keep, keeping its disk for its next run to boot; refused while a run is live.
+func (c *Client) StopLaneVM(ctx context.Context, tenant, worker, lane string) error {
+	return c.do(ctx, http.MethodPost, lanePath(tenant, worker, lane, "vm", "stop"), nil, nil)
+}
+
 // NextLaneEvent consumes the lane's oldest queued event into the worker token's lane run; Event is nil when the queue is empty.
 func (c *Client) NextLaneEvent(ctx context.Context) (LaneNext, error) {
 	return call[LaneNext](ctx, c, http.MethodPost, apiPath("lane-run", "next"), nil)

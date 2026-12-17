@@ -28,7 +28,8 @@ func (c *Client) CancelSwarm(ctx context.Context, tenant, swarm string) (SwarmCh
 	return call[SwarmChange](ctx, c, http.MethodPost, apiPath("tenants", tenant, "swarms", swarm, "cancel"), nil)
 }
 
-// ArchiveSwarm archives every thread of swarm.
-func (c *Client) ArchiveSwarm(ctx context.Context, tenant, swarm string) (SwarmChange, error) {
-	return call[SwarmChange](ctx, c, http.MethodPost, apiPath("tenants", tenant, "swarms", swarm, "archive"), nil)
+// ArchiveSwarm archives every thread of swarm, moving or deleting their active reminders as reminders says, as
+// ArchiveThread does.
+func (c *Client) ArchiveSwarm(ctx context.Context, tenant, swarm, reminders string) (SwarmChange, error) {
+	return call[SwarmChange](ctx, c, http.MethodPost, apiPath("tenants", tenant, "swarms", swarm, "archive")+remindersQuery(reminders), nil)
 }

@@ -42,9 +42,10 @@ HELP = """\
 Drives headed Google Chrome on $DISPLAY (the display service's :99) through Patchright, without automation leaks.
 Any command starts Chrome when it is not running: a daemon launches it with CDP on 127.0.0.1:9222 and the profile
 ~/.chrome-profile, and keeps it across commands and runs while the VM lives. It is the VM's one Chrome: `google-chrome` and the
-desktop menu open windows in it. The profile's cookies, session ones too, outlive the VM through Computronium's `browser` cache
+desktop menu show its window. The profile's cookies, session ones too, outlive the VM through Computronium's `browser` cache
 (save-cookies); its saved passwords, caches, localStorage and IndexedDB do not. `stop` closes Chrome; so does Chrome quitting or,
-when set, $PATCHRIGHT_CLI_IDLE_SECONDS idle. Commands act on the active tab; tabs a click opens become active. Past
+when set, $PATCHRIGHT_CLI_IDLE_SECONDS idle. Commands act on the active tab, the one the display shows: a tab a person
+selects there becomes active, and the display follows tabs the agent opens or picks. Tabs a click opens become active. Past
 $PATCHRIGHT_CLI_MAX_TABS (4) tabs, each command closes the oldest others.
 Files a page downloads, PDFs too, are saved to ~/Downloads; the command that started one prints `downloaded PATH`.
 
@@ -56,7 +57,7 @@ Files a page downloads, PDFs too, are saved to ~/Downloads; the command that sta
   patchright-cli fill e3 'hello'             # replace an input's value
   patchright-cli type 'hello' && patchright-cli press Enter
   patchright-cli screenshot                  # prints the PNG path
-  patchright-cli window                      # a window for a person on the display, in this same Chrome
+  patchright-cli window                      # show Chrome on the display, for a person
   patchright-cli restart --profile /tmp/p    # Chrome again, here with a fresh profile
 """
 
@@ -72,35 +73,48 @@ class Browser:
         self.ctx = ctx
         self.profile = profile
         self.downloads: list[Download] = []
-        # Windows opened for a person (`window`), whose pages must not become the agent's active tab.
-        self.human_windows = 0
-        # One fresh tab per start: the policy's RestoreOnStartup reopens old tabs only to keep session cookies.
-        stale = ctx.pages
+        # Chrome's id of each page, which /json/list names tabs by.
+        self.target_ids: dict[Page, str] = {}
+        # The policy's RestoreOnStartup reopens old tabs only to keep session cookies, so they close. The tab the
+        # display shows stays: a person who started Chrome from the menu may have browsed in it before this attached.
         self._load_cookies()
-        self.page = ctx.new_page()
-        self.page.on("download", self._on_download)
-        for page in stale:
-            page.close()
+        self.page = self._front() or (ctx.pages[-1] if ctx.pages else ctx.new_page())
+        for page in ctx.pages:
+            page.on("download", self._on_download)
+            page.on("close", self._on_close)
+            if page != self.page:
+                page.close()
         ctx.on("page", self._on_page)
 
     def _on_page(self, page: Page) -> None:
         page.on("download", self._on_download)
-        if self.human_windows:
-            self.human_windows -= 1
-            return
+        page.on("close", self._on_close)
         self.page = page
+
+    def _on_close(self, page: Page) -> None:
+        self.target_ids.pop(page, None)
 
     def _cookies_file(self) -> Path:
         return Path(self.profile) / "cookies.json"
 
     def _load_cookies(self) -> None:
-        """Restores the cookies save_cookies wrote, the cache's copy of them on a new VM."""
+        """Restores the cookies save_cookies wrote, the cache's copy of them on a new VM.
+
+        Ones Chrome already has stay: a person may have signed in on the display before the daemon attached.
+        """
         try:
             cookies = json.loads(self._cookies_file().read_text())
         except (OSError, ValueError):
             return
         now = time.time()
-        self.ctx.add_cookies([c for c in cookies if c.get("expires", -1) < 0 or c["expires"] > now])
+        have = {(c["name"], c["domain"], c["path"]) for c in self.ctx.cookies()}
+        self.ctx.add_cookies(
+            [
+                c
+                for c in cookies
+                if (c.get("expires", -1) < 0 or c["expires"] > now) and (c["name"], c["domain"], c["path"]) not in have
+            ]
+        )
 
     def save_cookies(self) -> str:
         """Writes every cookie, session ones too, to cookies.json: unlike Chrome's own DB it is complete and whole at once."""
@@ -119,6 +133,49 @@ class Browser:
 
     def _on_download(self, download: Download) -> None:
         self.downloads.append(download)
+
+    def _target_id(self, page: Page) -> str:
+        if page not in self.target_ids:
+            cdp = self.ctx.new_cdp_session(page)
+            try:
+                self.target_ids[page] = cdp.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+            finally:
+                cdp.detach()
+        return self.target_ids[page]
+
+    def _front(self) -> Page | None:
+        """The tab last shown on the display, the one a person looks at, or None when Chrome lists none of ours.
+
+        Chrome's /json/list puts the tab shown last first. Pages' own visibilityState and hasFocus cannot tell:
+        Playwright's focus emulation makes every tab report visible and focused.
+        """
+        from patchright.sync_api import Error
+
+        # Best effort, as it runs around every command: a tab closing meanwhile or a slow Chrome only skips following.
+        try:
+            with urllib.request.urlopen(CDP_URL + "/json/list", timeout=5) as r:
+                order = [t["id"] for t in json.load(r) if t["type"] == "page"]
+            ids = {p: self._target_id(p) for p in self.ctx.pages if not p.is_closed()}
+        except (OSError, ValueError, KeyError, Error):
+            return None
+        rank = {tid: i for i, tid in enumerate(order)}
+        return min((p for p, tid in ids.items() if tid in rank), key=lambda p: rank[ids[p]], default=None)
+
+    def _follow_display(self) -> str:
+        """Makes the tab the display shows active, so the agent acts where a person on the display looks.
+
+        Returns a note when that changed the active tab, as refs from an earlier snapshot belong to the old one.
+        """
+        before = self._active()
+        self.page = self._front() or before
+        if self.page == before:
+            return ""
+        return f"active tab is now the one shown on the display, {page_line(self.page)}; take a new snapshot for its refs"
+
+    def _show_active(self) -> None:
+        """Brings the active tab to the front of the display, so a person sees where the agent acts."""
+        if self._front() not in (None, self._active()):
+            self._active().bring_to_front()
 
     def _active(self) -> Page:
         if self.page.is_closed():
@@ -177,12 +234,14 @@ class Browser:
 
     def run(self, cmd: str, args: list[str]) -> str:
         saved: list[str] = []
+        followed = self._follow_display()
         if cmd == "downloads":
             self._active().wait_for_timeout(1000)
             saved = self._save_downloads()
         out = self._run(cmd, args)
         self._trim_tabs()
-        return "\n".join([*saved, out, *self._save_downloads()])
+        self._show_active()
+        return "\n".join(line for line in [followed, *saved, out, *self._save_downloads()] if line)
 
     def _run(self, cmd: str, args: list[str]) -> str:
         match cmd, args:
@@ -240,20 +299,19 @@ class Browser:
                 )
             case "tab", [index]:
                 self.page = self.ctx.pages[int(index)]
-                self.page.bring_to_front()
                 return page_line(self.page)
             case "newtab", [*url]:
                 self.page = self.ctx.new_page()
-                return self.run("open", url) if url else "ok"
+                return self._run("open", url) if url else "ok"
             case "window", [*url]:
-                # A new window in this Chrome for a person on the display, sharing its profile and logins.
-                self.human_windows += 1
-                cdp = self.ctx.new_cdp_session(self._active())
-                try:
-                    cdp.send("Target.createTarget", {"url": url[0] if url else "about:blank", "newWindow": True})
-                finally:
-                    cdp.detach()
-                return "opened a window on the display"
+                # Shows Chrome's one window rather than opening a second: the agent and a person see one active tab.
+                # A URL opens in the active tab while it is blank, else in a new tab, which becomes active.
+                if url and self._active().url not in ("about:blank", "chrome://newtab/", "chrome://new-tab-page/"):
+                    self.page = self.ctx.new_page()
+                if url:
+                    self._run("open", url)
+                self._active().bring_to_front()
+                return "showing on the display: " + page_line(self._active())
             case "closetab", []:
                 self._active().close()
                 return page_line(self._active())
@@ -496,7 +554,7 @@ def parse() -> tuple[str, list[str]]:
     sub.add_parser("tab", help="make tab INDEX active").add_argument("index")
     sub.add_parser("newtab", help="open a tab, at URL when given, and make it active").add_argument("url", nargs="?")
     sub.add_parser("closetab", help="close the active tab")
-    sub.add_parser("window", help="open a window, at URL when given, for a person on the display; the active tab stays").add_argument(
+    sub.add_parser("window", help="bring Chrome to the front of the display, at URL when given").add_argument(
         "url", nargs="?"
     )
     sub.add_parser("save-cookies", help="write every cookie to the profile's cookies.json, for the browser cache; never starts Chrome")

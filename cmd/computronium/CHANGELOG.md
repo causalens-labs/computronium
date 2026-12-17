@@ -1,5 +1,33 @@
 # computronium changelog
 
+## 2026.12.17
+
+### Highlights
+
+- **Your worker's computer, one click away.** A chip in the thread header shows the thread's VM at a glance. Its
+  popover can Stop the VM to free its CPU and memory while keeping its disk, or Reset it for a
+  fresh start. The next run boots it right back up.
+- **Bring your ChatGPT subscription.** Connect a ChatGPT plan and Computronium lists exactly the models it offers,
+  straight from OpenAI, and Codex workers run on it.
+- **Approvals that stay out of your way.** Requests and decisions read as one-line events in the thread's history, a
+  pending request waits in a small box above the message box, and a raised escalation profile sits as a band on top of
+  it.
+- **Smooth browser takeovers.** Take over a worker's browser and it keeps the tab you're looking at. Hand it back and
+  the worker carries on in the same VM, with everything you did there.
+
+### Also new
+
+- Archiving a thread moves or deletes its pending reminders.
+- A reminder that opens a new thread on each fire starts a new swarm each time.
+- Pasted model tokens drop stray spaces and line breaks, and an Anthropic key of the wrong kind says so.
+- The About page counts all your models.
+- Worker images carry their own default scripts, so they always match the image's binaries.
+
+### Upgrading
+
+Database migration 00036 runs on start. Worker images show as out of date after the upgrade: rebuild them with one
+click on Develop. Until then they keep working as before.
+
 ## 2026.12.16
 
 ### Highlights

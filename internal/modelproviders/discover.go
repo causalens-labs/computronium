@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -16,8 +17,6 @@ import (
 var (
 	// ErrMissingKey is a discovery whose env has none of the keys the provider authenticates with.
 	ErrMissingKey = errors.New("missing key")
-	// ErrNotSupported is a discovery the env's credential cannot do, e.g. a Codex access token, which lists no models.
-	ErrNotSupported = errors.New("not supported")
 	// ErrUnauthorized is a provider rejecting the credential (HTTP 401 or 403).
 	ErrUnauthorized = errors.New("unauthorized")
 )
@@ -26,6 +25,10 @@ const (
 	anthropicURL = "https://api.anthropic.com"
 	openAIURL    = "https://api.openai.com/v1"
 	googleURL    = "https://generativelanguage.googleapis.com/v1beta"
+	codexURL     = "https://chatgpt.com/backend-api/codex"
+	// codexClientVersion is the Codex the harness installs (assets/core/capabilities/codex/asset.json): the ChatGPT
+	// backend lists only the models that version runs, and none without it.
+	codexClientVersion = "0.172.0"
 	// maxPages bounds a paginated listing, which real providers finish in one or two pages.
 	maxPages = 20
 )
@@ -43,10 +46,10 @@ var openAISkip = []string{"embedding", "tts", "whisper", "dall-e", "moderation",
 
 // Discover lists the model classes p serves, with the credential and endpoint keys in env (a secret bundle's values), sorted
 // by id. Parameters are best effort: effort choices where the provider says the model reasons. client is the caller's
-// webclient. Errors wrap ErrMissingKey, ErrNotSupported, ErrUnauthorized or the provider's HTTP error.
+// webclient. Errors wrap ErrMissingKey, ErrUnauthorized or the provider's HTTP error.
 //
 // Keys: anthropic takes ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or CLAUDE_CODE_OAUTH_TOKEN and ANTHROPIC_BASE_URL; openai
-// CODEX_API_KEY or OPENAI_API_KEY and OPENAI_BASE_URL; google GEMINI_API_KEY; openai-compatible its api_key_env, if set, and its headers.
+// CODEX_API_KEY or OPENAI_API_KEY and OPENAI_BASE_URL, or CODEX_ACCESS_TOKEN, a ChatGPT subscription, for the models its plan offers; google GEMINI_API_KEY; openai-compatible its api_key_env, if set, and its headers.
 func Discover(ctx context.Context, client *http.Client, p Provider, env map[string]string) ([]ModelClass, error) {
 	if err := p.Validate(); err != nil {
 		return nil, err
@@ -60,11 +63,12 @@ func Discover(ctx context.Context, client *http.Client, p Provider, env map[stri
 		key := cmp.Or(env["CODEX_API_KEY"], env["OPENAI_API_KEY"])
 		switch {
 		case key == "" && env["CODEX_ACCESS_TOKEN"] != "":
-			return nil, fmt.Errorf("discover openai models: %w with CODEX_ACCESS_TOKEN, which lists no models: it needs CODEX_API_KEY or OPENAI_API_KEY", ErrNotSupported)
+			classes, err = discoverCodex(ctx, client, env["CODEX_ACCESS_TOKEN"])
 		case key == "":
 			return nil, fmt.Errorf("discover openai models: %w: CODEX_API_KEY or OPENAI_API_KEY", ErrMissingKey)
+		default:
+			classes, err = discoverOpenAI(ctx, client, cmp.Or(env["OPENAI_BASE_URL"], openAIURL), key, true, nil)
 		}
-		classes, err = discoverOpenAI(ctx, client, cmp.Or(env["OPENAI_BASE_URL"], openAIURL), key, true, nil)
 	case TypeGoogle:
 		classes, err = discoverGoogle(ctx, client, env["GEMINI_API_KEY"])
 	case TypeOpenAICompatible:
@@ -82,13 +86,16 @@ func Discover(ctx context.Context, client *http.Client, p Provider, env map[stri
 // subscription's OAuth token lists models too, under its beta header.
 func discoverAnthropic(ctx context.Context, client *http.Client, env map[string]string) ([]ModelClass, error) {
 	header := http.Header{"Anthropic-Version": {"2023-06-01"}}
+	var keyName string
 	switch {
 	case env["ANTHROPIC_API_KEY"] != "":
-		header.Set("X-Api-Key", env["ANTHROPIC_API_KEY"])
+		keyName = "ANTHROPIC_API_KEY"
+		header.Set("X-Api-Key", env[keyName])
 	case env["ANTHROPIC_AUTH_TOKEN"] != "":
 		header.Set("Authorization", "Bearer "+env["ANTHROPIC_AUTH_TOKEN"])
 	case env["CLAUDE_CODE_OAUTH_TOKEN"] != "":
-		header.Set("Authorization", "Bearer "+env["CLAUDE_CODE_OAUTH_TOKEN"])
+		keyName = "CLAUDE_CODE_OAUTH_TOKEN"
+		header.Set("Authorization", "Bearer "+env[keyName])
 		header.Set("Anthropic-Beta", "oauth-2025-04-20")
 	default:
 		return nil, fmt.Errorf("%w: ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or CLAUDE_CODE_OAUTH_TOKEN", ErrMissingKey)
@@ -112,6 +119,9 @@ func discoverAnthropic(ctx context.Context, client *http.Client, env map[string]
 			pageURL += "&after_id=" + url.QueryEscape(after)
 		}
 		if err := get(ctx, client, pageURL, header, &page); err != nil {
+			if hint := anthropicKeyHint(keyName, env[keyName]); hint != "" && errors.Is(err, ErrUnauthorized) {
+				err = fmt.Errorf("%w; %s", err, hint)
+			}
 			return nil, err
 		}
 		for _, m := range page.Data {
@@ -123,6 +133,30 @@ func discoverAnthropic(ctx context.Context, client *http.Client, env map[string]
 		after = page.LastID
 	}
 	return classes, nil
+}
+
+// anthropicKeyPrefix is an Anthropic key's kind and version, e.g. sk-ant-api03-.
+var anthropicKeyPrefix = regexp.MustCompile(`^sk-ant-[a-z]{3}[0-9]{2}-`)
+
+// anthropicKeyHint says why Anthropic refused key when its value has the other kind's prefix: an API key
+// (sk-ant-api...) as CLAUDE_CODE_OAUTH_TOKEN, which Anthropic reports as "invalid x-api-key" though it went as a bearer
+// token, or a subscription token (sk-ant-oat...) as ANTHROPIC_API_KEY. It quotes the value's kind and version, e.g.
+// sk-ant-api03-, or only its kind when the version has another shape, never the secret part. "" when the value fits its
+// key or is unknown.
+func anthropicKeyHint(key, value string) string {
+	pasted := anthropicKeyPrefix.FindString(value)
+	if pasted == "" {
+		pasted = value[:min(len(value), len("sk-ant-api"))]
+	}
+	switch {
+	case key == "CLAUDE_CODE_OAUTH_TOKEN" && strings.HasPrefix(value, "sk-ant-api"):
+		return fmt.Sprintf("CLAUDE_CODE_OAUTH_TOKEN starts with %s, so it is an API key, not a Claude subscription token (sk-ant-oat01-...): "+
+			"run claude setup-token and paste the token it prints, or set the API key as ANTHROPIC_API_KEY instead", pasted)
+	case key == "ANTHROPIC_API_KEY" && strings.HasPrefix(value, "sk-ant-oat"):
+		return fmt.Sprintf("ANTHROPIC_API_KEY starts with %s, so it is a Claude subscription token, not an API key (sk-ant-api03-...): "+
+			"set it as CLAUDE_CODE_OAUTH_TOKEN instead and delete ANTHROPIC_API_KEY", pasted)
+	}
+	return ""
 }
 
 // anthropicEfforts are the levels a model's effort capability supports, e.g. {"supported": true, "low": {"supported": true}}.
@@ -170,6 +204,39 @@ func discoverOpenAI(ctx context.Context, client *http.Client, base, key string, 
 			continue
 		}
 		classes = append(classes, ModelClass{ID: m.ID, Parameters: []Parameter{}, Kind: KindLLM})
+	}
+	return classes, nil
+}
+
+// discoverCodex lists the models a ChatGPT subscription's plan offers, as Codex's own model picker does: GET
+// {codexURL}/models, keeping those it shows ("list", not "hide"), with their effort levels but "ultra", Codex's own mode
+// that hands work to sub-agents.
+func discoverCodex(ctx context.Context, client *http.Client, token string) ([]ModelClass, error) {
+	var list struct {
+		Models []struct {
+			Slug       string `json:"slug"`
+			Visibility string `json:"visibility"`
+			Levels     []struct {
+				Effort string `json:"effort"`
+			} `json:"supported_reasoning_levels"`
+		} `json:"models"`
+	}
+	header := http.Header{"Authorization": {"Bearer " + token}}
+	if err := get(ctx, client, codexURL+"/models?client_version="+codexClientVersion, header, &list); err != nil {
+		return nil, err
+	}
+	classes := []ModelClass{}
+	for _, m := range list.Models {
+		if m.Visibility != "list" {
+			continue
+		}
+		levels := []string{}
+		for _, l := range m.Levels {
+			if l.Effort != "ultra" {
+				levels = append(levels, l.Effort)
+			}
+		}
+		classes = append(classes, ModelClass{ID: m.Slug, Parameters: effortParameter(sortEfforts(levels)), Kind: KindLLM})
 	}
 	return classes, nil
 }

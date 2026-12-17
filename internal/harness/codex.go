@@ -34,6 +34,8 @@ func (codexDriver) command(m Manager, session Session) []string {
 	// codex ignores OPENAI_BASE_URL in the env, so it goes by config like claude's ANTHROPIC_BASE_URL goes by env.
 	if baseURL := session.env("OPENAI_BASE_URL"); baseURL != "" {
 		argv = append(argv, "--config", "openai_base_url="+tomlString(baseURL))
+	} else if strings.HasPrefix(session.env(codexAccessTokenKey), placeholderPrefix) {
+		argv = append(argv, "--config", codexChatGPTProvider, "--config", "model_provider=\"chatgpt\"")
 	}
 	if session.Effort != "" {
 		argv = append(argv, "--config", "model_reasoning_effort="+tomlString(session.Effort))
@@ -128,6 +130,14 @@ func (m Manager) codexUpdatesHooks(session Session) string {
 	return fmt.Sprintf(`hooks.PostToolUse=[{matcher="*",hooks=[{type="command",command=%s,timeout=%d,additionalContextLimit=0}]}]`,
 		tomlString(m.hookCommand(session)), int(hookTimeout.Seconds()))
 }
+
+const codexAccessTokenKey = "CODEX_ACCESS_TOKEN"
+
+// codexChatGPTProvider sends CODEX_ACCESS_TOKEN as a plain bearer to ChatGPT's Codex backend, for when it holds a
+// credential placeholder. codex takes the token for a workspace access token only by its "at-" prefix, else parses it as
+// an agent identity JWT; a placeholder fails that, codex drops the error and falls back to api.openai.com with no key (401).
+var codexChatGPTProvider = "model_providers.chatgpt={name=\"ChatGPT\", base_url=\"https://chatgpt.com/backend-api/codex\", env_key=" +
+	tomlString(codexAccessTokenKey) + ", wire_api=\"responses\"}"
 
 // codexMCPConfig is a --config value per server. codex starts stdio servers with a minimal env, so the secret keys set pass
 // through env_vars by name (plus, for one run through MCPSecretsCommand, the env that command needs to read its keys itself), and its tools run without approval like every other.

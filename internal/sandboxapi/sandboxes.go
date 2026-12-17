@@ -17,7 +17,7 @@ type Sandbox struct {
 	Key            string     `json:"key"`
 	ImageID        string     `json:"image_id"`
 	Build          int64      `json:"build" doc:"The image's build it booted from"`
-	State          string     `json:"state" enum:"busy,standby,stopping,stopped,removing" doc:"busy: a command runs in it. standby: idle and running. stopping: being stopped to make room for queued work or because its escalation ended. stopped: idle with only its disk kept, booted again by its key's next command. removing: being deleted"`
+	State          string     `json:"state" enum:"busy,standby,stopping,stopped,removing" doc:"busy: a command runs in it. standby: idle and running. stopping: being stopped to make room for queued work, because its escalation ended or on request. stopped: idle with only its disk kept, booted again by its key's next command. removing: being deleted"`
 	Resources      Resources  `json:"resources" doc:"Its VM's size; stopped, it holds only its disk of the capacity"`
 	CreatedAt      time.Time  `json:"created_at"`
 	LastUsed       time.Time  `json:"last_used" doc:"When a command last took or left it; the least recently used idle VMs are stopped or removed first to make room"`
@@ -68,6 +68,30 @@ func (s *Service) evictSandbox(ctx context.Context, in *idIn) (*struct{ Body San
 		return &struct{ Body Sandbox }{sandboxView(sb)}, nil
 	case sb.State == sandboxdb.SandboxStopping:
 		return nil, huma.Error409Conflict("sandbox is stopping; evict it once it stopped")
+	}
+	return nil, huma.Error409Conflict("sandbox is busy running a command")
+}
+
+// stopSandbox marks an idle running kept VM for the sweeper to stop, keeping its disk for its key's next command to boot;
+// a busy one is refused and one being removed is gone. Stopping one stopping or stopped answers the same.
+func (s *Service) stopSandbox(ctx context.Context, in *idIn) (*struct{ Body Sandbox }, error) {
+	n, err := s.q.StopStandby(ctx, in.ID)
+	if err != nil {
+		return nil, fail(ctx, fmt.Errorf("stop sandbox: %w", err))
+	}
+	sb, err := s.q.GetSandbox(ctx, in.ID)
+	if err != nil {
+		return nil, fail(ctx, found(err, "sandbox"))
+	}
+	switch {
+	case n > 0:
+		s.cfg.Logger.InfoContext(ctx, "stop idle sandbox on request", "sandbox", in.ID)
+		s.sweepSoon()
+		return &struct{ Body Sandbox }{sandboxView(sb)}, nil
+	case sb.State == sandboxdb.SandboxStopping || sb.State == sandboxdb.SandboxStopped:
+		return &struct{ Body Sandbox }{sandboxView(sb)}, nil
+	case sb.State == sandboxdb.SandboxRemoving:
+		return nil, huma.Error404NotFound("sandbox is being removed")
 	}
 	return nil, huma.Error409Conflict("sandbox is busy running a command")
 }

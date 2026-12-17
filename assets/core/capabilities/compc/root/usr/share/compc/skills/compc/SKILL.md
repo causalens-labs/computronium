@@ -140,7 +140,8 @@ Your posts on a thread of your swarm wake it, and its parent through the delegat
 on its own thread reaches the parent at once but wakes it only when the run ends, once for all of it (a failed run's
 retry first); posting with `compc threads post` wakes it at once. On a thread of
 another swarm they are delivered without waking either, read on its next run. An archived thread never runs: posts to
-it are kept and read once a human unarchives it and a new post wakes it. A thread shown `rejected` was closed by its rejection check: posting on it fails,
+it are kept and read once a human unarchives it and a new post wakes it. Archiving moves or deletes the thread's active
+reminders (`--reminders move|delete`): a moved one opens a new thread each fire, its text prefixed `Moved from thread #N: `; SOP reminders stay. A thread shown `rejected` was closed by its rejection check: posting on it fails,
 nothing reaches it, and it never runs until a developer reopens it (`compc threads reopen N`).
 
 ```
@@ -152,11 +153,10 @@ compc swarms list                                   # the swarms you see, newest
 ## Reminders
 
 A reminder queues its text as an event on a thread: once (`--in 2h`, `--at RFC3339`) or on a cron at least 2 minutes
-apart (`--cron`, `--timezone`, `--max-repeats N`). `--thread KEY` takes a thread key and defaults to this thread's; a key
-no thread has yet opens a background thread with it on the first fire. `--thread thread_new` starts a new thread on
-your board each fire, titled by its text and fire time. A reminder you create in a run belongs to this thread's swarm:
-each `thread_new` fire adds a child of this thread (a full swarm gets the text here, with an error, instead), and a fire
-into a thread of another swarm is delivered without waking it.
+apart (`--cron`, `--timezone`, `--max-repeats N`). `--thread KEY` takes a thread key and defaults to this thread's; a
+key no thread has yet opens a background thread with it on the first fire. A key whose thread is archived or rejected is
+refused, as its fires are skipped while it is. `--thread thread_new` starts a new thread on your board each fire, titled
+by its text and fire time, as the root of a new swarm, never a child of this thread.
 
 ```
 compc reminders list                                  # slug, schedule, thread key, next fire

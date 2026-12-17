@@ -36,7 +36,8 @@ compc platform config get                                               # worker
 - They come only from the deploy: each compc replica reads the runtime dir's `defaults/` at start and holds them in
   memory (base image overridable by `COMPC_DEFAULT_BASE_IMAGE`), so a change is a deploy of another
   `runtime_dir/defaults`; during blue/green each replica serves its own release's. `compc platform config worker-defaults get` shows them. Every worker inherits
-  the default SOP at each run ([sop.md](sop.md)), so a change to it needs no revision.
+  the default SOP at each run ([sop.md](sop.md)), so a change to it needs no revision; its scripts (`*.sh`, `*.py`) come
+  from the worker's image, so a changed one waits for the image rebuild.
 - A tenant's developers and admins set their own, with the same commands under `compc tenants config worker-defaults`
   (model, tiny model, capabilities, integrations, size), see [workers.md](workers.md). Each fills only a field the
   creator leaves out; the tenant's capabilities go after these.

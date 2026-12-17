@@ -55,8 +55,9 @@ makes `compc self edit` stop with "stale checkout": copy your edits out, `rm -rf
 ### Inherited files
 
 `~/proposal` holds only your own SOP files. The rest you inherit from the platform's default SOP at each run, so its
-changes reach you with no revision. `compc sop list` marks the inherited ones, `compc sop cat PATH` prints the file you
-run. To change an inherited file, copy it first: `compc sop cat PATH > ~/proposal/PATH`. It then stops following the
+changes reach you with no revision; its scripts (`run.sh`, `setup.sh`) come from your image, so a changed one reaches
+you only once your image is rebuilt. `compc sop list` marks the inherited ones, `compc sop cat PATH` prints a file as the
+platform serves it now; for the scripts you actually run, see `compc sop files DIR`. To change an inherited file, copy it first: `compc sop cat PATH > ~/proposal/PATH`. It then stops following the
 platform: prefer `sop.env` and `prompts/job_PERSONA.md`. To follow it again, delete your copy. Job files are plain
 text, not templates. An empty own `setup.sh` opts out of the default's.
 
@@ -87,7 +88,7 @@ The files, cheapest change first:
 - `setup.sh`: sets each run's VM up before harness: repos, dependencies ([vm.md](vm.md#setupsh)). A failure only
   shows in `<vm>`; the run goes on.
 - `run.sh` (or another single `run.*`): the lane run itself ([sop.md](sop.md#the-run-script)). It reads the prompts
-  from `compc sop files` and runs harness. Edit it only when `sop.env` and the prompts cannot do it: a broken one breaks
+  from `$COMPC_SOP_DIR` and runs harness. Edit it only when `sop.env` and the prompts cannot do it: a broken one breaks
   every later run.
 - `worker.yaml`: `compc self add-capability`, `remove-capability`, `add-integration`, `remove-integration` and
   `set-size` change most of it.
@@ -107,8 +108,9 @@ Anything else in the directory is not pushed.
 
 Asked to remember how you did something ("save this as a skill"), write it as a skill of your own: a procedure in
 `skills/NAME/SKILL.md` of your files, NAME lowercase `a-z0-9_-` starting with a letter or digit, and no capability
-skill's name, which it would replace. Each run writes your skills to `~/.harness/sop_skills/`: a new session loads them
-like capability skills, and a resumed one's message lists those added, changed or removed.
+skill's name, which it would replace. Each run syncs your skills to `$COMPC_SOP_DIR/skills/`: a new session loads them
+like capability skills. A resumed session keeps the skills it started with: read a skill saved since at
+`$COMPC_SOP_DIR/skills/NAME/SKILL.md`.
 
 ```
 compc self edit                                  # then write ~/proposal/skills/NAME/SKILL.md

@@ -27,8 +27,8 @@ patchright-cli stop                        # closes Chrome
   lists them.
 - Other commands: `type`, `select`, `hover`, `scroll [up]`, `back`, `forward`, `reload`, `eval`, `tabs`, `tab N`,
   `newtab [URL]`, `closetab`, `window`, `start`, `restart`. `patchright-cli COMMAND -h` explains each.
-- It is the VM's only Chrome: `google-chrome` and the display's menu open a window in it. A person watching the display
-  sees it there; `window [URL]` opens one for them, and your active tab stays.
+- It is the VM's only Chrome, with one window: `google-chrome` and the display's menu show it. A person watching the
+  display sees your active tab, and a tab they select or browse in becomes your active tab; `window [URL]` shows it.
 - Tabs a click opens become active. `tabs` marks the active one with `*`.
 - Chrome hung, or you need a fresh identity: `patchright-cli restart`, or `restart --profile DIR` for another profile.
   The default `~/.chrome-profile` keeps its cookies, session ones too, across VMs through Computronium's `browser` cache.

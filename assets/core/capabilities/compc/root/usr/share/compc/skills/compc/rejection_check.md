@@ -37,7 +37,7 @@ callback: harness decide --question "Does the user ask for legal advice?" --thre
 
 ## What happens
 
-1. `run.sh` writes the SOP files to a dir and runs `harness run --rejection-check FILE --rejection-context
+1. `run.sh` reads the SOP files from `$COMPC_SOP_DIR` and runs `harness run --rejection-check FILE --rejection-context
    "compc lanes transcript --no-tools --max-bytes $REJECTION_CONTEXT_MAX_BYTES"`, after the run's message took the
    new events.
 2. harness sends the question with the thread's trailing transcript, the context command's output, to the decision

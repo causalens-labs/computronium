@@ -305,6 +305,18 @@ var credentialKeys = map[string]map[string][]string{
 	TypeOpenAICompatible: {HarnessPi: nil, HarnessOpencode: nil},
 }
 
+// IsTokenKey says whether key is one a harness reads a provider's credential from: a one-line token, never with whitespace.
+func IsTokenKey(key string) bool {
+	for _, harnesses := range credentialKeys {
+		for _, keys := range harnesses {
+			if slices.Contains(keys, key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // nativeHarnesses is the harness each provider type's models run on by default.
 var nativeHarnesses = map[string]string{
 	TypeAnthropic: HarnessClaude, TypeOpenAI: HarnessCodex, TypeGoogle: HarnessPi, TypeOpenAICompatible: HarnessPi,

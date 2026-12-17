@@ -20,13 +20,23 @@ func (c *Client) ListThreads(ctx context.Context, tenant, worker string, archive
 	return call[PageThread](ctx, c, http.MethodGet, apiPath("tenants", tenant, "workers", worker, "threads")+query(limit, cursor, q), nil)
 }
 
-// ArchiveThread archives a thread of worker's board, or unarchives it.
-func (c *Client) ArchiveThread(ctx context.Context, tenant, worker string, thread int32, archived bool) (Thread, error) {
-	op := "unarchive"
-	if archived {
-		op = "archive"
+// ArchiveThread archives a thread of worker's board, moving or deleting its active reminders as reminders says, move or
+// delete; "" is a 409 listing them when it has any.
+func (c *Client) ArchiveThread(ctx context.Context, tenant, worker string, thread int32, reminders string) (Thread, error) {
+	return call[Thread](ctx, c, http.MethodPost, apiPath("tenants", tenant, "workers", worker, "threads", strconv.Itoa(int(thread)), "archive")+remindersQuery(reminders), nil)
+}
+
+// UnarchiveThread unarchives a thread of worker's board.
+func (c *Client) UnarchiveThread(ctx context.Context, tenant, worker string, thread int32) (Thread, error) {
+	return call[Thread](ctx, c, http.MethodPost, apiPath("tenants", tenant, "workers", worker, "threads", strconv.Itoa(int(thread)), "unarchive"), nil)
+}
+
+// remindersQuery is an archive's reminders choice as a query, "" without one.
+func remindersQuery(reminders string) string {
+	if reminders == "" {
+		return ""
 	}
-	return call[Thread](ctx, c, http.MethodPost, apiPath("tenants", tenant, "workers", worker, "threads", strconv.Itoa(int(thread)), op), nil)
+	return "?" + url.Values{"reminders": {reminders}}.Encode()
 }
 
 // ReopenThread reopens a thread of worker's board its rejection check closed.

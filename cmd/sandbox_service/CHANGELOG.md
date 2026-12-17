@@ -1,5 +1,11 @@
 # sandbox_service changelog
 
+## 2026.12.17
+
+### Changed
+
+- `POST /api/sandboxes/{id}/stop` stops a standby sandbox; a stopping kept VM reports as stopping, not idle.
+
 ## 2026.12.16
 
 ### Changed
