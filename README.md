@@ -15,8 +15,8 @@ AI workers in sandboxes you own, with models you choose.</p>
 </p>
 
 > [!NOTE]
-> Computronium is in active development. If something breaks or you need a feature, write to us at
-> [labs@causalens.com](mailto:labs@causalens.com).
+> Computronium is in active development. If something breaks or you need a feature, open a
+> [GitHub issue](https://github.com/causalens-labs/computronium/issues).
 
 Computronium runs AI workers in sandboxes you own, with models you choose. Workers use the tools your team already has
 and get better at their jobs as you work with them. You can start with a single assistant and add more workers as you
@@ -46,11 +46,6 @@ from.
 versions, and you review and approve them.
 
 ## Install
-
-> [!WARNING]
-> The install script isn't live yet. There are no release packages for it to install, so the command below won't work
-> until the first release. Email [labs@causalens.com](mailto:labs@causalens.com) if you'd like us to tell you when it
-> does.
 
 Computronium runs on a single machine, either macOS on Apple silicon or Linux with KVM. It runs as your user, not as
 root.
@@ -87,8 +82,9 @@ workers, is only in the release binaries.
 
 [`cmd/computronium`](cmd/computronium) runs all of Computronium on one machine, as your user. It starts a bundled
 PostgreSQL, the satchelfs and sandbox services described below, and the server. On the first run it creates the state
-directory, keys and admin account. Every start imports new and updated capabilities from the Computronium update server. If a child process crashes or stops
-responding to health checks, the launcher restarts it. Ctrl-C stops everything.
+directory, keys and admin account. Every start imports new and updated capabilities from the Computronium update
+server. If a child process crashes or stops responding to health checks, the launcher restarts it. Ctrl-C stops
+everything.
 
 ### sandbox: a microVM for each worker run
 
@@ -159,12 +155,12 @@ skill, along with integration templates that tell a person which credentials a s
 ## About this source
 
 We publish this code so you can see how Computronium works on your machines. It isn't set up for building your own
-binaries, and we don't support that. To run Computronium, use the installer above once it's available.
+binaries, and we don't support that. To run Computronium, use the installer above.
 
 ## Contributing
 
 We don't accept pull requests or patches at the moment. Bug reports, questions and feature requests are very welcome
-by email at [labs@causalens.com](mailto:labs@causalens.com).
+in [GitHub issues](https://github.com/causalens-labs/computronium/issues).
 
 ## License
 

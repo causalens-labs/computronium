@@ -2,8 +2,7 @@
 # Downloads, verifies and starts the Computronium single-machine install.
 set -eu
 
-# The release signing public key (scripts/computronium_release.py keygen). Changing it breaks no install, only
-# which releases this script accepts.
+# The release signing public key. Changing it breaks no install, only which releases this script accepts.
 SIGNING_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHgEwduGTLwGoPpqKC3P2Eg0oLteb5FzgKEXLeJZL5U1'
 REPO=https://github.com/causalens-labs/computronium
 
