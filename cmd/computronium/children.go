@@ -13,9 +13,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/gofrs/flock"
+
+	"github.com/causalens-labs/computronium/internal/proctree"
 	"github.com/causalens-labs/computronium/internal/webclient"
 )
 
@@ -30,6 +32,10 @@ type child struct {
 	ready func(context.Context) bool
 	// live reports whether the child still runs well; watch restarts it when this fails for unready.
 	live func(context.Context) bool
+	// drain, when set, is how long the child's own graceful stop may take, which the supervisor waits plus timing's
+	// grace; the child stops before the others, which its draining work needs: sandbox_service's runs save their
+	// sessions to compc and satchelfs while it drains.
+	drain time.Duration
 }
 
 // proc is a running child; keep owns cmd after the first start.
@@ -133,7 +139,7 @@ func (s *supervisor) watch(ctx context.Context, p *proc) {
 			pid, deadline = p.cmd.Process.Pid, time.Now().Add(s.startup)
 		case time.Now().After(deadline):
 			say("%s: not responding for %s, restarting, see %s", label(p.name), s.unready, filepath.Join(s.logs, p.name+".log"))
-			_ = syscall.Kill(-pid, syscall.SIGKILL) //nolint:errcheck // keep sees the exit and restarts it.
+			killGroup(pid) // keep sees the exit and restarts it.
 		}
 		p.mu.Unlock()
 	}
@@ -158,7 +164,7 @@ func (s *supervisor) spawn(p *proc) error {
 	cmd := exec.Command(p.argv[0], p.argv[1:]...) //nolint:noctx,gosec // binaries of this package.
 	cmd.Env = append(baseEnv(), p.env...)
 	cmd.Stdout, cmd.Stderr, cmd.SysProcAttr = log, log, childAttr()
-	if err = cmd.Start(); err != nil {
+	if err = proctree.Start(cmd); err != nil {
 		return fmt.Errorf("start %s: %w", p.name, err)
 	}
 	p.cmd, p.alive = cmd, true
@@ -210,9 +216,13 @@ func (s *supervisor) keep(p *proc) {
 	}
 }
 
-// stop stops the children in reverse start order; a second call, such as run's deferred one after a prompt's, does nothing.
+// stop stops a draining child first, then the others in reverse start order; a second call, such as run's deferred one
+// after a prompt's, does nothing.
 func (s *supervisor) stop() {
-	for _, p := range slices.Backward(s.procs) {
+	order := slices.Clone(s.procs)
+	slices.Reverse(order)
+	slices.SortStableFunc(order, func(a, b *proc) int { return cmp.Compare(b.drain, a.drain) })
+	for _, p := range order {
 		p.mu.Lock()
 		stopped := p.stopping
 		p.stopping = true
@@ -221,20 +231,26 @@ func (s *supervisor) stop() {
 		if stopped {
 			continue
 		}
-		begin(label(p.name), "stopping")
-		stopGroup(pid, p.exited, s.grace)
+		grace := s.grace
+		if p.drain > 0 {
+			grace += p.drain
+			begin(label(p.name), "stopping, giving running workers up to %.0f minutes to save their work", p.drain.Minutes())
+		} else {
+			begin(label(p.name), "stopping")
+		}
+		stopGroup(pid, p.exited, grace)
 		say("stopped")
 		_ = os.Remove(s.pidFile(p.name)) //nolint:errcheck // a stale pid file is checked against the process name.
 	}
 }
 
-// stopGroup sends SIGINT (PostgreSQL's fast shutdown, the services' graceful one) to a process group, then SIGKILL after grace.
+// stopGroup interrupts a process group (PostgreSQL's fast shutdown, the services' graceful one), then kills it after grace.
 func stopGroup(pid int, exited <-chan struct{}, grace time.Duration) {
-	_ = syscall.Kill(-pid, syscall.SIGINT) //nolint:errcheck // the group may be gone already.
+	interruptGroup(pid)
 	select {
 	case <-exited:
 	case <-time.After(grace):
-		_ = syscall.Kill(-pid, syscall.SIGKILL) //nolint:errcheck // as above.
+		killGroup(pid)
 		<-exited
 	}
 }
@@ -243,7 +259,7 @@ func stopGroup(pid int, exited <-chan struct{}, grace time.Duration) {
 func baseEnv() []string {
 	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
-		return !slices.Contains([]string{"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "TZ"}, k) && !strings.HasPrefix(k, "LC_")
+		return !passedEnv(k) && !strings.HasPrefix(k, "LC_")
 	})
 }
 
@@ -256,17 +272,21 @@ func killStale(ctx context.Context, run, bundle string, names []string, grace ti
 			continue
 		}
 		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-		out, psErr := exec.CommandContext(ctx, "ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output() // #nosec G204 -- a pid.
-		if err == nil && psErr == nil && strings.Contains(string(out), name) && strings.Contains(string(out), bundle) {
+		var command string
+		var psErr error
+		if err == nil {
+			command, psErr = processCommand(ctx, pid)
+		}
+		if err == nil && psErr == nil && strings.Contains(command, name) && strings.Contains(pathKey(command), pathKey(bundle)) {
 			say("%s: stopping pid %d left by an earlier run", label(name), pid)
 			gone := make(chan struct{})
 			go func() {
-				for syscall.Kill(pid, 0) == nil {
+				for processAlive(pid) {
 					time.Sleep(200 * time.Millisecond)
 				}
 				close(gone)
 			}()
-			stopGroup(pid, gone, grace)
+			stopStale(pid, gone, grace)
 		}
 		_ = os.Remove(path) //nolint:errcheck // rewritten at the next start.
 	}
@@ -322,23 +342,17 @@ func say(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, format+"\n", a...) //nolint:errcheck // nowhere to report a failed status line.
 }
 
-// stateLock is the state dir's lock.
-type stateLock struct{ f *os.File }
-
-// lock takes the state dir's lock, held until the returned lock is closed.
-func lock(run string) (*stateLock, error) {
-	f, err := os.OpenFile(filepath.Join(run, "computronium.lock"), os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- the state dir's lock.
-	if err != nil {
-		return nil, fmt.Errorf("open lock: %w", err)
+// lock takes the state dir's lock, held until the returned lock is closed. Closing unlocks before it closes the file:
+// a child forked meanwhile holds a copy of the descriptor until it execs, and closing alone would leave the lock held
+// through that copy.
+func lock(run string) (*flock.Flock, error) {
+	l := flock.New(filepath.Join(run, "computronium.lock"))
+	ok, err := l.TryLock()
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("lock the state dir: %w", err)
+	case !ok:
+		return nil, errors.New("another computronium is running on this state dir")
 	}
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { // #nosec G115 -- a descriptor.
-		return nil, errors.Join(errors.New("another computronium is running on this state dir"), f.Close())
-	}
-	return &stateLock{f}, nil
-}
-
-// Close releases the lock. It unlocks before closing: a child forked meanwhile holds a copy of the descriptor
-// until it execs, and closing alone would leave the lock held through that copy.
-func (l *stateLock) Close() error {
-	return errors.Join(syscall.Flock(int(l.f.Fd()), syscall.LOCK_UN), l.f.Close()) // #nosec G115 -- a descriptor.
+	return l, nil
 }

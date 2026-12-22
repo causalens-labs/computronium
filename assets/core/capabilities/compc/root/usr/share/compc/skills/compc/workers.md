@@ -88,7 +88,7 @@ open are background threads, out of the default list.
 compc delegate triage "Sort issue 12" "Please sort it."   # prints 1
 compc delegate triage "Sort Q4" "Please sort it." --attach q4.csv   # the file first, then one wake
 compc threads show 1 --worker triage
-compc inbox                                   # threads a worker answered since you last posted
+compc inbox                                   # threads you posted on or were @mentioned in, with news
 compc threads list --background --worker triage   # its background threads too
 ```
 

@@ -914,6 +914,9 @@ func (s *Service) createCommand(ctx context.Context, in *createCommandIn) (*crea
 	if err := errors.Join(append(checks, egressErr)...); err != nil {
 		return nil, huma.Error422UnprocessableEntity("invalid command", err)
 	}
+	if s.draining.Load() {
+		return nil, huma.Error503ServiceUnavailable("the service is stopping; retry once it is back")
+	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return nil, fail(ctx, fmt.Errorf("new command id: %w", err))

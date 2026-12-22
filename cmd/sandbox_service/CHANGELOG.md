@@ -1,5 +1,18 @@
 # sandbox_service changelog
 
+## 2026.12.22
+
+### Added
+
+- VMs keep one ID across runs, and report their boot time and run counts.
+
+### Changed
+
+- Migrations 00003 and 00004 run on start.
+- A stop drains running commands first: VMs outlive the stop signal, so runs save their session. A service manager must
+  signal only the main process and allow about 4 minutes (`KillMode=mixed`, `TimeoutStopSec=4min`).
+- Unpacked images are freed with `smolvm pack prune --artifact`.
+
 ## 2026.12.17
 
 ### Changed

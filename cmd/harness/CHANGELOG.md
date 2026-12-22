@@ -1,5 +1,21 @@
 # harness changelog
 
+## 2026.12.22
+
+### Added
+
+- `agy` runs Gemini models on the Antigravity CLI, and `dsh` runs OpenAI-compatible models on DeepSeek Harness, both with
+  built-in subagents and messages mid-run.
+- `harness run --sub-agent` asks another harness and model as a subagent, nested under one call in the lane's log.
+
+### Changed
+
+- A Claude background call stays pending until its task ends.
+
+### Fixed
+
+- Codex lean sessions without a system prompt start.
+
 ## 2026.12.17
 
 ### Changed

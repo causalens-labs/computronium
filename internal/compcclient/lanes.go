@@ -48,13 +48,13 @@ func (c *Client) UpdateLane(ctx context.Context, tenant, worker, lane string, bo
 }
 
 // ListLaneTrace lists a page of a lane's rows, oldest first: its trace, then the live run's working rows, then its queue;
-// newest pages backwards from the newest row.
-func (c *Client) ListLaneTrace(ctx context.Context, tenant, worker, lane string, newest bool, limit, offset int) (OffsetPageLaneTraceItem, error) {
+// newest pages backwards from the newest row. Total counts all of them.
+func (c *Client) ListLaneTrace(ctx context.Context, tenant, worker, lane string, newest bool, limit, offset int) (LaneTracePage, error) {
 	q := url.Values{}
 	if newest {
 		q.Set("order", "newest")
 	}
-	return call[OffsetPageLaneTraceItem](ctx, c, http.MethodGet, lanePath(tenant, worker, lane, "trace")+offsetQuery(limit, offset, q), nil)
+	return call[LaneTracePage](ctx, c, http.MethodGet, lanePath(tenant, worker, lane, "trace")+offsetQuery(limit, offset, q), nil)
 }
 
 // GrepLaneTrace returns the positions of a lane's trace and working rows whose text holds every word, oldest first.

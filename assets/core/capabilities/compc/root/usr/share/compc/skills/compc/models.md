@@ -37,11 +37,13 @@ secret's hosts and `*_BASE_URL` keys change only by replacing the secret on the 
 | --- | --- | --- |
 | anthropic | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`; public `ANTHROPIC_BASE_URL` for a gateway | claude |
 | openai | `CODEX_API_KEY` (codex) or `OPENAI_API_KEY` (pi, opencode); public `OPENAI_BASE_URL` | codex |
-| google | `GEMINI_API_KEY` | pi |
+| google | `GEMINI_API_KEY` (pi, opencode, agy) | pi |
 | openai-compatible | the extra's `api_key_env`, default `OPENAI_API_KEY`, plus any `$NAME` its headers name | pi |
 
 Create and edit print warnings when the secret's set keys lack what the native harness reads, or carry two credentials
-it picks between silently. They are advice: the provider is saved anyway.
+it picks between silently. They are advice: the provider is saved anyway. Its harnesses, in
+`providers list` and the model form, are those that read one of the set keys, so not pi or opencode with just a
+subscription token, or all of its type when none does.
 
 ## Fill its classes
 
@@ -69,7 +71,7 @@ compc workers create triage ... --model platform:local/Qwen3.8-27B --harness pi
 compc workers create triage ... --model anthropic/claude-opus-5-5,effort=high --model gemini/gemini-3.8-flash,key=fast
 ```
 
-`compc models providers list` shows each provider's harnesses, the native one first; `compc models classes list
+`compc models providers list` shows each provider's harnesses, the native one first when it can sign in; `compc models classes list
 PROVIDER` its classes and parameters. `--param NAME=VALUE` is one of the class's parameters: a choice, or a number
 within its range. Computronium writes the model into `models.json` with its harness (`--harness`, default the provider's
 native one) and `provider_ref` (the provider's REF; harness ignores it), under `--key` (default the class and its
@@ -164,7 +166,7 @@ An openai provider, for codex:
 - API key: platform.openai.com/api-keys, in the project that should pay.
 
 pi and opencode read the provider's key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, an openai-compatible
-one's `api_key_env` and header keys). A Gemini key comes from https://aistudio.google.com/apikey, on a billed project for real work.
+one's `api_key_env` and header keys); agy reads only a google one's `GEMINI_API_KEY`, never a Google account login. dsh (DeepSeek Harness) runs only openai-compatible models, such as DeepSeek's API or Vertex's, never as `--lean` or the tiny model. A Gemini key comes from https://aistudio.google.com/apikey, on a billed project for real work.
 
 A worker whose model fails to authenticate: `compc secrets exec --model-providers -- claude -p 'Reply with OK'` (or `codex
 exec`) prints OK or the auth error. It cannot fix the key: tell the user what to provide, from this page, and that a

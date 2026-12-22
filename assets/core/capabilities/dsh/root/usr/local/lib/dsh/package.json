@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "DeepSeek Harness for harness run --harness dsh, pinned with its lockfile; see install.sh",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.3.0-rc.4"
+  }
+}

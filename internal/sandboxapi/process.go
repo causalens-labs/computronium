@@ -78,7 +78,7 @@ func (ProcessLauncher) Exec(ctx context.Context, spec SandboxSpec, job sandboxag
 // processConfig runs phases and sessions as the service's user, with no cgroups, and a command pid file per sandbox.
 func processConfig(id, logDir string) sandboxagent.Config {
 	pidPath := filepath.Join(os.TempDir(), "sandbox-command-"+id+".pid")
-	return sandboxagent.Config{LogDir: logDir, WorkerUser: "", CommandPIDPath: pidPath, CgroupDir: "", ServicesDir: ""}
+	return sandboxagent.Config{LogDir: logDir, WorkerUser: "", CommandPIDPath: pidPath, CgroupDir: "", ServicesDir: "", AgentPath: ""}
 }
 
 // Connect runs the agent's connect logic in this process over pipes.

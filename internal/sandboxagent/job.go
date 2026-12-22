@@ -50,7 +50,9 @@ type Step struct {
 
 // Job is what the host hands the agent; it holds secrets in Env, so it lives only in a root-only file deleted on read.
 type Job struct {
-	// Setup and Teardown run as root, Command as the worker user. Teardown runs whatever happened before it.
+	// Setup and Teardown run as root, Command as the worker user; a root step runs a part as the worker with
+	// "$SANDBOX_AGENT" as-worker. Teardown runs whatever happened before it, with SANDBOX_COMMAND_STATE and
+	// SANDBOX_COMMAND_EXIT_CODE saying how the command ended.
 	Setup    *Step `json:"setup,omitempty"`
 	Command  *Step `json:"command,omitempty"`
 	Teardown *Step `json:"teardown,omitempty"`
@@ -137,6 +139,9 @@ type Config struct {
 	// WorkerUser runs the command phase; empty runs it as the agent's own user (process launcher, tests), and only then may
 	// a connect session run as root.
 	WorkerUser string
+	// AgentPath is the agent's binary, which setup and teardown get as $SANDBOX_AGENT to run a part as the worker with
+	// "$SANDBOX_AGENT" as-worker -- CMD; empty, where the agent runs in-process or has no worker user, sets none.
+	AgentPath string
 	// CommandPIDPath holds the command phase's pid while it runs; empty keeps no file, so connect finds nothing.
 	CommandPIDPath string
 	// CgroupDir parents connect sessions' cgroups; empty or not on cgroup v2 kills a session's process group instead.

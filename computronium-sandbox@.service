@@ -31,6 +31,11 @@ ExecStartPre=/usr/bin/mkdir -p /home/%i/computronium/sandbox/home
 ExecStart=/home/%i/computronium/app/bin/sandbox_service
 Restart=always
 RestartSec=5
+# A stop TERMs only the service, which cancels its runs and waits for their teardown (SANDBOX_SHUTDOWN_GRACE, 3m) so
+# they save their session; the VMs left get KILL once the service exits or this timeout passes. The default
+# control-group mode TERMs the VMs with the service, and the runs die without saving.
+KillMode=mixed
+TimeoutStopSec=4min
 
 [Install]
 WantedBy=multi-user.target

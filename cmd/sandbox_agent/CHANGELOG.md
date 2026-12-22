@@ -1,5 +1,15 @@
 # sandbox_agent changelog
 
+## 2026.12.22
+
+### Added
+
+- `sandbox-agent as-worker -- CMD` runs a setup or teardown step's command as the worker, with `--timeout`.
+
+### Changed
+
+- A cancel during teardown no longer marks the job cancelled.
+
 ## 2026.12.17
 
 ### Changed

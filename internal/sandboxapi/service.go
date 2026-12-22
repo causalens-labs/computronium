@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -97,6 +98,8 @@ type Service struct {
 	hooks *http.Client
 	// bindKey keys kept sandboxes' bindings; it dies with the process, as do the sandboxes.
 	bindKey []byte
+	// draining is set by Drain: nothing new starts or is accepted.
+	draining atomic.Bool
 }
 
 // runningCommand is a running command's live state.
@@ -143,7 +146,7 @@ func Start(ctx context.Context, cfg Config) (*Service, error) {
 		enqueueMu: sync.Mutex{}, mu: sync.Mutex{}, inputs: map[string]commandInput{}, onEnd: map[string]hook{}, builds: map[string]buildInput{}, running: map[string]*runningCommand{},
 		buildLogs: map[string]*tailBuffer{},
 		hooks:     noRedirects(webclient.New(webclient.WithTimeout(5*time.Second), webclient.WithRetry(2, time.Second, webclient.RetryWrites()))),
-		bindKey:   make([]byte, 32),
+		bindKey:   make([]byte, 32), draining: atomic.Bool{},
 	}
 	if _, err := rand.Read(s.bindKey); err != nil {
 		return nil, fmt.Errorf("generate binding key: %w", err)
@@ -166,6 +169,32 @@ func Start(ctx context.Context, cfg Config) (*Service, error) {
 func (s *Service) Wait() {
 	if err := s.bg.Wait(); err != nil {
 		s.cfg.Logger.Error("background work", "error", err)
+	}
+}
+
+// Drain readies a stop: it starts and accepts nothing more, cancels every running command so its teardown runs, and
+// waits until they all ended or ctx ends. Queued commands stay queued, for the next start to mark lost.
+func (s *Service) Drain(ctx context.Context) {
+	s.mu.Lock()
+	s.draining.Store(true)
+	ids, done := make([]string, 0, len(s.running)), make([]chan struct{}, 0, len(s.running))
+	for id, r := range s.running {
+		ids, done = append(ids, id), append(done, r.done)
+	}
+	s.mu.Unlock()
+	s.cfg.Logger.InfoContext(ctx, "draining: cancelling running commands", "count", len(ids))
+	for _, id := range ids {
+		if err := s.cancelCommand(ctx, id); err != nil {
+			s.cfg.Logger.ErrorContext(ctx, "cancel command to drain", "command", id, "error", err)
+		}
+	}
+	for i, ch := range done {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			s.cfg.Logger.WarnContext(ctx, "drain timed out; the stop aborts the commands left", "left", len(done)-i)
+			return
+		}
 	}
 }
 
@@ -213,6 +242,9 @@ func (s *Service) dispatch(ctx context.Context) {
 
 // dispatchOnce is the only place builds and commands start, so the capacity it sums cannot grow under it.
 func (s *Service) dispatchOnce(ctx context.Context) error {
+	if s.draining.Load() {
+		return nil
+	}
 	builds, err := s.q.QueuedImages(ctx)
 	if err != nil {
 		return fmt.Errorf("list queued images: %w", err)
@@ -439,6 +471,11 @@ func (s *Service) start(ctx context.Context, img gen.Image, c gen.Command, sb sa
 	// The cancel channel exists before the row is running, so a cancel that sees it running finds the channel.
 	cancel := make(chan struct{})
 	s.mu.Lock()
+	// Checked under mu, so Drain sees every command that starts.
+	if s.draining.Load() {
+		s.mu.Unlock()
+		return false, nil
+	}
 	s.running[c.ID] = &runningCommand{cancel: cancel, done: make(chan struct{}), sandbox: sb.id, conns: 0}
 	s.mu.Unlock()
 	started, err := s.startCommand(ctx, c, sb)
@@ -468,7 +505,12 @@ func (s *Service) startCommand(ctx context.Context, c gen.Command, sb sandboxRun
 		if sb.stopped {
 			from = sandboxdb.SandboxStopped
 		}
-		n, claimErr := q.ClaimIdle(ctx, gen.ClaimIdleParams{Now: now, Escalation: sb.escalation, EscalatedUntil: sb.until, ID: sb.id, State: from})
+		// runSandbox boots a stopped one again and restarts one it rebinds.
+		booted := sql.NullString{String: "", Valid: false}
+		if sb.stopped || sb.rebind {
+			booted = nullable(now)
+		}
+		n, claimErr := q.ClaimIdle(ctx, gen.ClaimIdleParams{Now: now, BootedAt: booted, Escalation: sb.escalation, EscalatedUntil: sb.until, ID: sb.id, State: from})
 		if claimErr != nil {
 			return false, fmt.Errorf("claim sandbox %s: %w", sb.id, claimErr)
 		}
@@ -534,8 +576,8 @@ func (s *Service) run(svcCtx context.Context, img gen.Image, c gen.Command, sb s
 	}
 	if cs.Escalation != nil {
 		spec.EscalationHosts = cs.Escalation.EgressHosts
-		// The escalation ends with the command cancelled, so its VM stays kept. Its teardown still runs, with the escalated
-		// credentials and hosts, for up to the teardown timeout past until: accepted, see computronium.md. idle then stops
+		// The escalation ends by cancelling the command (finished if only teardown was left), so its VM stays kept. Its teardown still runs, with the escalated
+		// credentials and hosts, for up to the teardown timeout past until: an accepted gap. idle then stops
 		// the VM at once.
 		end := time.AfterFunc(time.Until(cs.Escalation.Until), func() {
 			if err := s.cancelCommand(context.WithoutCancel(svcCtx), c.ID); err != nil {
@@ -546,6 +588,8 @@ func (s *Service) run(svcCtx context.Context, img gen.Image, c gen.Command, sb s
 	}
 	status, err := s.runSandbox(ctx, logger, sb, spec, job, cancel)
 	switch {
+	case err == nil && status.Cancelled && s.draining.Load():
+		s.end(svcCtx, c.ID, sandboxdb.CommandCancelled, &status, "service stopping")
 	case err == nil && status.Cancelled:
 		s.end(svcCtx, c.ID, sandboxdb.CommandCancelled, &status, "")
 	case err == nil:

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/causalens-labs/computronium/internal/proctree"
 )
 
 // basePath is every phase's PATH unless the job's env replaces it.
@@ -21,8 +23,9 @@ const basePath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 const waitDelay = 2 * time.Second
 
 // Run runs the job's phases in order and returns how each ended. Closing cancel stops setup or command (TERM, then KILL
-// after the job's KillGrace) and skips what follows except teardown, which a cancel never cuts. Cancelling ctx is a hard
-// abort: the running phase is killed at once and nothing more runs.
+// after the job's KillGrace) and skips what follows except teardown, which a cancel never cuts; the status is cancelled
+// only when the cancel stopped or skipped a phase. Cancelling ctx is a hard abort: the running phase is killed at once
+// and nothing more runs.
 func Run(ctx context.Context, cfg Config, job Job, cancel <-chan struct{}) Status {
 	var st Status
 	// A session that started as the previous command phase ended, with its agent killed since, ends here.
@@ -48,16 +51,49 @@ func Run(ctx context.Context, cfg Config, job Job, cancel <-chan struct{}) Statu
 			res.State = StateSkipped
 		case phase == PhaseTeardown:
 			// A nil channel never fires: only teardown's timeout and a hard abort stop it.
-			*res = runPhase(ctx, cfg, job, phase, nil, logs, exports)
-		case setupFailed || closed(cancel):
+			*res = runPhase(ctx, cfg, phaseJob(cfg, job, phase, st.Command), phase, nil, logs, exports)
+		case setupFailed:
 			res.State = StateSkipped
+		case closed(cancel):
+			res.State, st.Cancelled = StateSkipped, true
 		default:
-			*res = runPhase(ctx, cfg, job, phase, cancel, logs, exports)
+			*res = runPhase(ctx, cfg, phaseJob(cfg, job, phase, st.Command), phase, cancel, logs, exports)
 			setupFailed = phase == PhaseSetup && !res.Succeeded()
+			st.Cancelled = st.Cancelled || res.State == StateCancelled
 		}
 	}
-	st.Cancelled = closed(cancel) || ctx.Err() != nil
+	st.Cancelled = st.Cancelled || ctx.Err() != nil
 	return st
+}
+
+// Env the agent adds over the job's: setup and teardown get EnvAgent when it has an AgentPath, teardown also how the
+// command phase ended.
+const (
+	EnvAgent           = "SANDBOX_AGENT"
+	EnvCommandState    = "SANDBOX_COMMAND_STATE"
+	EnvCommandExitCode = "SANDBOX_COMMAND_EXIT_CODE"
+)
+
+// phaseJob is job with the env the agent adds for phase over the job's own; command is the command phase's result.
+func phaseJob(cfg Config, job Job, phase string, command Result) Job {
+	if phase == PhaseCommand || (phase == PhaseSetup && cfg.AgentPath == "") {
+		return job
+	}
+	env := maps.Clone(job.Env)
+	if env == nil {
+		env = map[string]string{}
+	}
+	if cfg.AgentPath != "" {
+		env[EnvAgent] = cfg.AgentPath
+	}
+	if phase == PhaseTeardown {
+		env[EnvCommandState] = command.State
+		if command.ExitCode != nil {
+			env[EnvCommandExitCode] = strconv.Itoa(*command.ExitCode)
+		}
+	}
+	job.Env = env
+	return job
 }
 
 func closed(ch <-chan struct{}) bool {
@@ -87,7 +123,7 @@ func runPhase(ctx context.Context, cfg Config, job Job, phase string, cancel <-c
 	cmd, err := prepare(ctx, step, who, job.PassEnv, exports, job.Env)
 	if err == nil {
 		cmd.Stdout, cmd.Stderr = stdout, stderr
-		err = cmd.Start()
+		err = proctree.Start(cmd)
 	}
 	if err != nil {
 		res.Error = err.Error()
@@ -169,10 +205,6 @@ func wait(ctx context.Context, timeout, grace time.Duration, cancel <-chan struc
 	return stopped, <-done
 }
 
-func signalGroup(pgid int, sig syscall.Signal) {
-	_ = syscall.Kill(-pgid, sig) //nolint:errcheck // ESRCH when the group is gone is the expected outcome.
-}
-
 // exitCode is the process's exit status, 128 plus the signal for one killed by a signal; ownExit drops a stopped
 // process's signal death, which only says how it was stopped.
 func exitCode(state *os.ProcessState, ownExit bool) (int, bool) {
@@ -222,15 +254,36 @@ func (u runAs) command(ctx context.Context, argv []string, env map[string]string
 	if info, err := os.Stat(u.home); err == nil && info.IsDir() {
 		cmd.Dir = u.home
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: u.credential} //nolint:exhaustruct_v5 // only the group and user matter.
+	cmd.SysProcAttr = groupAttr(u.credential)
 	cmd.WaitDelay = waitDelay
 	return cmd
+}
+
+// WorkerCommand is argv as the worker user (empty: the caller's own) with the worker's HOME, USER and LOGNAME over env,
+// in the worker's home and the caller's process group, so a stop of the caller's phase reaches it: "sandbox-agent as-worker" runs it.
+func WorkerCommand(name string, argv []string, env map[string]string) (*exec.Cmd, error) {
+	if len(argv) == 0 || argv[0] == "" {
+		return nil, errors.New("empty argv")
+	}
+	u, err := lookupUser(name)
+	if err != nil {
+		return nil, err
+	}
+	env = maps.Clone(env)
+	if u.credential != nil {
+		for _, k := range []string{"HOME", "USER", "LOGNAME", "PWD", "OLDPWD"} {
+			delete(env, k)
+		}
+	}
+	cmd := u.command(context.Background(), argv, env)
+	cmd.SysProcAttr = userAttr(u.credential)
+	return cmd, nil
 }
 
 // runAs is a phase's user; credential is nil when that is the agent's own user, so nothing is switched.
 type runAs struct {
 	name, home string
-	credential *syscall.Credential
+	credential *credential
 }
 
 // lookupUser resolves name, empty meaning the agent's own user; switching to another user needs root.
@@ -245,33 +298,9 @@ func lookupUser(name string) (runAs, error) {
 	if err != nil {
 		return runAs{}, fmt.Errorf("look up user %q: %w", name, err)
 	}
-	result := runAs{name: found.Username, home: found.HomeDir, credential: nil}
-	uid, err := strconv.ParseUint(found.Uid, 10, 32)
+	cred, err := userCredential(found)
 	if err != nil {
-		return runAs{}, fmt.Errorf("uid of %s: %w", found.Username, err)
+		return runAs{}, err
 	}
-	if int(uid) == os.Getuid() {
-		return result, nil
-	}
-	if os.Geteuid() != 0 {
-		return runAs{}, fmt.Errorf("running as %s needs root", found.Username)
-	}
-	gid, err := strconv.ParseUint(found.Gid, 10, 32)
-	if err != nil {
-		return runAs{}, fmt.Errorf("gid of %s: %w", found.Username, err)
-	}
-	groupIDs, err := found.GroupIds()
-	if err != nil {
-		return runAs{}, fmt.Errorf("groups of %s: %w", found.Username, err)
-	}
-	groups := make([]uint32, 0, len(groupIDs))
-	for _, id := range groupIDs {
-		group, parseErr := strconv.ParseUint(id, 10, 32)
-		if parseErr != nil {
-			return runAs{}, fmt.Errorf("group %s of %s: %w", id, found.Username, parseErr)
-		}
-		groups = append(groups, uint32(group))
-	}
-	result.credential = &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups, NoSetGroups: false}
-	return result, nil
+	return runAs{name: found.Username, home: found.HomeDir, credential: cred}, nil
 }

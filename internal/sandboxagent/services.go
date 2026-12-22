@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/causalens-labs/computronium/internal/proctree"
 )
 
 // Guest paths of services: specs come with the image, state and logs live across runs, never under DefaultLogDir.
@@ -275,7 +277,7 @@ func (s *Services) Stop() error {
 	s.mu.Lock()
 	for _, svc := range s.list {
 		if svc.status.PID > 0 {
-			_ = syscall.Kill(svc.status.PID, syscall.SIGTERM) //nolint:errcheck // ESRCH when it just exited is fine.
+			signalProcess(svc.status.PID, syscall.SIGTERM)
 		}
 	}
 	s.mu.Unlock()
@@ -371,7 +373,7 @@ func (s *Services) start(ctx context.Context, svc *service) (*exec.Cmd, error) {
 	cmd.Stdout, cmd.Stderr = svc.log, svc.log
 	svc.cg = serviceCgroup(s.cfg.CgroupDir, svc.status.Name)
 	svc.cg.attach(cmd.SysProcAttr)
-	err := cmd.Start()
+	err := proctree.Start(cmd)
 	svc.cg.closeFD()
 	if err != nil {
 		svc.log.note("sandbox-agent: " + err.Error())

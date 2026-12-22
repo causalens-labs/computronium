@@ -27,9 +27,9 @@ contexts a user attaches to a message. Models are not capabilities: model provid
 - **cache**: `root/etc/comp/cache.d/<slug>.json` adds compc caches (`compc cache -h`), e.g. patchright's Chrome logins.
 - **env**: `root/etc/profile.d/<slug>.sh` reaches login shells only, not the harness. Env a run needs goes in a
   service's `export`, an MCP server's `env`, or a wrapper script on `PATH`.
-- **mcp_servers**: each `{"name", "command", "env"}` is a stdio MCP server harness gives the run's claude, codex, pi or
-  opencode session, `command` as argv. Its env has its `env` and each of the capability's `secrets` keys the run's env
-  sets, and under claude, pi or opencode the rest of the run's env too (in a lane run, the model providers' keys and credential placeholders; a server whose keys that env lacks reads them itself, through `harness run --mcp-secrets-command`). `{"name", "url",
+- **mcp_servers**: each `{"name", "command", "env"}` is a stdio MCP server harness gives the run's claude, codex, pi,
+  opencode, agy or dsh session, `command` as argv. Its env has its `env` and each of the capability's `secrets` keys the run's env
+  sets, and under claude, pi, opencode or agy the rest of the run's env too (in a lane run, the model providers' keys and credential placeholders; a server whose keys that env lacks reads them itself, through `harness run --mcp-secrets-command`); dsh passes that rest without names holding KEY, TOKEN, SECRET or PASSWORD. `{"name", "url",
   "headers"}` is a remote one (a GitHub PAT, a Linear key, a gateway's key): a header value is a literal without `$`,
   `{` or `}`, `${KEY}`, or `Bearer ${KEY}` for `Authorization`, `KEY` one of its `secrets`, passed by name only. Put the
   key in a credential whose `--host` is the server's host, list that host in the manifest's `egress_hosts`, and use

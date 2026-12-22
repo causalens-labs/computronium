@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 
 	"github.com/google/uuid"
@@ -67,8 +68,12 @@ func (b *LocalBackend) Close() error {
 	return nil
 }
 
-// syncDir fsyncs a directory so its entries survive a crash.
+// syncDir fsyncs a directory so its entries survive a crash. Windows cannot flush a directory, and NTFS journals
+// its entries itself.
 func (b *LocalBackend) syncDir(name string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	d, err := b.root.Open(name)
 	if err != nil {
 		return fmt.Errorf("open dir: %w", err)

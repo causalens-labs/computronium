@@ -1,5 +1,37 @@
 # computronium changelog
 
+## 2026.12.22
+
+### Highlights
+
+- **Two new harnesses: Google Antigravity and DeepSeek Harness.** Run Gemini models on Google's own Antigravity CLI, or
+  DeepSeek models on DeepSeek's own harness. Pick one in the worker's model form and it goes into the worker's image by
+  itself. The new Harnesses docs page compares all six.
+- **A second opinion from any model.** A worker can now hand a task to another of its models, even on a different
+  harness: Claude can ask GPT or Gemini, get the answer back and follow up. The whole exchange nests under one call in
+  the worker log.
+- **Bring people in with @mentions and email.** Type @ to mention a teammate and the thread lands in their inbox. Once
+  an admin sets up a mail server, everyone can choose to get their inbox by email, at most every 5 or 30 minutes.
+- **Computronium on Windows (experimental).** Install natively on Windows 10, 11 or Server 2022 and later with one
+  PowerShell command. The app and `compc` run there today; workers in VMs are not yet verified on Windows.
+
+### Also new
+
+- Threads, the thread list and the sidebar update live, and long threads open straight on their newest messages.
+- The worker log puts the trace first: jump between runs, page through all of it and search the whole log.
+- Cancelled runs save their session, and running work gets time to finish when Computronium stops, so workers pick up
+  where they left off.
+- The VM popover shows how long the VM has been up, how many runs it has done and its ID.
+- The model form offers only the harnesses that work with your provider's credentials.
+- On phones, Enter adds a new line and the Send button sends.
+
+### Upgrading
+
+Database migrations 00037–00044 run on start. Worker images show as out of date after the upgrade: click "Build all
+necessary images" on Develop to rebuild them. Every run now goes through the SOP's scripts (`setup.sh`, `run.*` and the
+new `teardown.sh`): a revision's custom `sop.command` is ignored except for its timeout, so move custom commands into
+those scripts. Runs now time out after 30 minutes by default, up from 10; `sop.timeout_seconds` changes it.
+
 ## 2026.12.17
 
 ### Highlights

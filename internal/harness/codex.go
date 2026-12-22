@@ -73,6 +73,9 @@ var codexLeanConfig = []string{
 	"features.apps=false", "features.plugins=false", "features.remote_plugin=false", "features.plugin_discovery_prefetch=false",
 }
 
+// codexDefaultLeanPrompt is a lean session's instructions file when it has no system prompt.
+const codexDefaultLeanPrompt = "You are a helpful assistant."
+
 // codexProfile is whether codex runs with the session's own profile, which holds a large prompt: unless lean, whose prompt is
 // a file of its own.
 func codexProfile(session Session) bool {
@@ -82,7 +85,10 @@ func codexProfile(session Session) bool {
 // prepare writes a lean prompt, or the session's profile holding a large prompt in CodexDir; MCP servers go in argv.
 func (codexDriver) prepare(m Manager, session Session) error {
 	if session.Lean {
-		// A lean prompt replaces codex's own, so it goes by file even when empty.
+		// A lean prompt replaces codex's own, so it goes by file, which codex refuses empty.
+		if session.SystemPrompt == "" {
+			session.SystemPrompt = codexDefaultLeanPrompt
+		}
 		if err := m.writePrompt(session); err != nil {
 			return err
 		}

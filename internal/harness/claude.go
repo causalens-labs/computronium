@@ -222,6 +222,15 @@ type claudeEvent struct {
 	APIErrorStatus *int         `json:"api_error_status"`
 	TotalCostUSD   *float64     `json:"total_cost_usd"`
 	Usage          *claudeUsage `json:"usage"`
+	// The task_* system events: ToolUseID is the call that started the task.
+	TaskID         string `json:"task_id"`
+	ToolUseID      string `json:"tool_use_id"`
+	IsBackgrounded bool   `json:"is_backgrounded"`
+	Status         string `json:"status"`
+	Summary        string `json:"summary"`
+	Patch          struct {
+		IsBackgrounded bool `json:"is_backgrounded"`
+	} `json:"patch"`
 }
 
 type claudeUsage struct {
@@ -256,6 +265,8 @@ func (claudeDriver) parse(at time.Time, line []byte, p *parsed, t tools) {
 		}
 	}
 	switch event.Type {
+	case "system":
+		claudeTaskEvent(at, event, p, t)
 	case "assistant":
 		// The last model call's usage is the context the next call starts from; a subagent's is its own context.
 		if u := event.Message.Usage; u != nil && subagent == "" {
@@ -278,8 +289,11 @@ func (claudeDriver) parse(at time.Time, line []byte, p *parsed, t tools) {
 		}
 	case "user":
 		for _, b := range blocks {
-			if b.Type == "tool_result" {
-				t.finish(at, b.ToolUseID, blockText(b.Content), b.IsError)
+			if b.Type != "tool_result" {
+				continue
+			}
+			if output := blockText(b.Content); !p.launched(b.ToolUseID, output) {
+				t.finish(at, b.ToolUseID, output, b.IsError)
 			}
 		}
 	case "result":
@@ -301,6 +315,58 @@ func (claudeDriver) parse(at time.Time, line []byte, p *parsed, t tools) {
 			p.err = &Error{Message: msg, Retriable: retriable(status, msg)}
 		}
 	}
+}
+
+// claudeTask is a command or subagent claude runs for a tool call. One in the background answers its call at once, saying
+// only that it runs, so the call stays open until the task ends.
+type claudeTask struct {
+	call       string
+	background bool
+	// launch is that first answer, nil until it arrives.
+	launch *string
+}
+
+// claudeTaskEvent tracks tasks from their start, through a move to the background (a command past its timeout), to their end.
+func claudeTaskEvent(at time.Time, event claudeEvent, p *parsed, t tools) {
+	task := p.tasks[event.TaskID]
+	switch event.Subtype {
+	case "task_started":
+		if p.tasks == nil {
+			p.tasks = map[string]*claudeTask{}
+		}
+		p.tasks[event.TaskID] = &claudeTask{call: event.ToolUseID, background: event.IsBackgrounded, launch: nil}
+	case "task_updated":
+		if task != nil && event.Patch.IsBackgrounded {
+			task.background = true
+		}
+	case "task_notification":
+		// A task that ended before its call was answered leaves the call to that answer.
+		if task != nil && task.launch != nil {
+			t.finish(at, task.call, *task.launch+"\n\nBackground task "+event.Status+": "+event.Summary, event.Status == "failed")
+		}
+		delete(p.tasks, event.TaskID)
+	}
+}
+
+// launched reports whether output, the result of call, only says that its task runs in the background, and keeps it for the task's end.
+func (p *parsed) launched(call, output string) bool {
+	for _, task := range p.tasks {
+		if task.call == call && task.background {
+			task.launch = &output
+			return true
+		}
+	}
+	return false
+}
+
+// endTasks closes the calls of background tasks whose end claude never reported, as when a turn is cancelled.
+func (p *parsed) endTasks(at time.Time, t tools) {
+	for _, task := range p.tasks {
+		if task.launch != nil {
+			t.finish(at, task.call, *task.launch+"\n\nBackground task still running when the turn ended.", false)
+		}
+	}
+	p.tasks = nil
 }
 
 // markParent sets parent on the items from index from on, the ones the current event added.

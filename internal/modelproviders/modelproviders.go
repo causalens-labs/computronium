@@ -34,11 +34,13 @@ const (
 	HarnessCodex    = "codex"
 	HarnessPi       = "pi"
 	HarnessOpencode = "opencode"
+	HarnessAgy      = "agy"
+	HarnessDsh      = "dsh"
 )
 
 // HarnessNames are the harnesses harness run takes for a model, in the order lists and messages give them; harness's
 // registry of drivers matches it.
-var HarnessNames = []string{HarnessClaude, HarnessCodex, HarnessPi, HarnessOpencode}
+var HarnessNames = []string{HarnessClaude, HarnessCodex, HarnessPi, HarnessOpencode, HarnessAgy, HarnessDsh}
 
 // Model class kinds: an llm generates text and runs a harness; a decision model (System One) returns probabilities over
 // options a caller gives and generates no text, so it cannot drive an agent loop.
@@ -64,7 +66,7 @@ type CompatibleExtra struct {
 	APIKeyEnv string `json:"api_key_env,omitempty"`
 	// Compat is pi's openai-completions compat object (its docs/models.md), passed through to pi and partly to opencode.
 	Compat json.RawMessage `json:"compat,omitempty"`
-	// Headers are sent by pi, opencode and discovery (not decision calls), a "$NAME" value read from env key NAME, e.g. Vertex
+	// Headers are sent by pi, opencode, dsh and discovery (not decision calls), a "$NAME" value read from env key NAME, e.g. Vertex
 	// AI's x-goog-api-key. Any other
 	// value is a literal without $ or a leading !, which pi would interpolate or run.
 	Headers map[string]string `json:"headers,omitempty"`
@@ -301,8 +303,9 @@ var credentialKeys = map[string]map[string][]string{
 		HarnessCodex: {"CODEX_API_KEY", "CODEX_ACCESS_TOKEN"},
 		HarnessPi:    {"OPENAI_API_KEY"}, HarnessOpencode: {"OPENAI_API_KEY"},
 	},
-	TypeGoogle:           {HarnessPi: {"GEMINI_API_KEY"}, HarnessOpencode: {"GEMINI_API_KEY"}},
-	TypeOpenAICompatible: {HarnessPi: nil, HarnessOpencode: nil},
+	TypeGoogle: {HarnessPi: {"GEMINI_API_KEY"}, HarnessOpencode: {"GEMINI_API_KEY"}, HarnessAgy: {"GEMINI_API_KEY"}},
+	// dsh runs only these: DeepSeek's own API and Vertex Model Garden are both openai-compatible.
+	TypeOpenAICompatible: {HarnessPi: nil, HarnessOpencode: nil, HarnessDsh: nil},
 }
 
 // IsTokenKey says whether key is one a harness reads a provider's credential from: a one-line token, never with whitespace.
@@ -325,20 +328,33 @@ var nativeHarnesses = map[string]string{
 // NativeHarness is the harness a provider's models run on by default, empty for an unknown type.
 func NativeHarness(p Provider) string { return nativeHarnesses[p.Type] }
 
-// Harnesses are the harnesses that can run a provider's models, the native one first.
-func Harnesses(p Provider) []string {
-	harnesses := []string{}
+// Harnesses are the harnesses that can run a provider's models, the native one first: those that sign in with one of keys, its
+// secret's set ones, or every harness of its type when none does, as with no secret yet or keys unknown here.
+func Harnesses(p Provider, keys []string) []string {
+	all, signIn := []string{}, []string{}
 	for _, h := range append([]string{NativeHarness(p)}, HarnessNames...) {
-		if _, ok := credentialKeys[p.Type][h]; ok && !slices.Contains(harnesses, h) {
-			harnesses = append(harnesses, h)
+		want, ok := credentialKeys[p.Type][h]
+		if !ok || slices.Contains(all, h) {
+			continue
+		}
+		all = append(all, h)
+		if signsRequests(h, keys) || slices.ContainsFunc(want, func(k string) bool { return slices.Contains(keys, k) }) {
+			signIn = append(signIn, h)
 		}
 	}
-	return harnesses
+	if len(signIn) == 0 {
+		return all
+	}
+	return signIn
+}
+
+// signsRequests is whether keys switch harness to Bedrock or Vertex, which sign requests with keys of their own.
+func signsRequests(harness string, keys []string) bool {
+	return harness == HarnessClaude && (slices.Contains(keys, "CLAUDE_CODE_USE_BEDROCK") || slices.Contains(keys, "CLAUDE_CODE_USE_VERTEX"))
 }
 
 // CheckSecrets warns, best effort, when keys (a secret bundle's, secret and public) lack what harness (the provider's native
-// one when empty) reads the provider's credential from, or carry two credentials the harness picks between silently. Bedrock
-// and Vertex sign requests with keys of their own, so claude with their switch gets no warning.
+// one when empty) reads the provider's credential from, or carry two credentials the harness picks between silently.
 func CheckSecrets(p Provider, harness string, keys []string) []string {
 	if err := p.Validate(); err != nil {
 		return []string{err.Error()}
@@ -361,7 +377,7 @@ func CheckSecrets(p Provider, harness string, keys []string) []string {
 		}
 		return warnings
 	}
-	if harness == HarnessClaude && (slices.Contains(keys, "CLAUDE_CODE_USE_BEDROCK") || slices.Contains(keys, "CLAUDE_CODE_USE_VERTEX")) {
+	if signsRequests(harness, keys) {
 		return nil
 	}
 	var have []string

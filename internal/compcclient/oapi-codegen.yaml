@@ -28,6 +28,9 @@ output-options:
     - update-identity-provider
     - delete-identity-provider
     - get-login-settings
+    - get-notifier
+    - set-notifier
+    - send-test-email
     - update-login-settings
     - list-tenant-secrets
     - get-tenant-secret

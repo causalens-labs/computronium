@@ -47,8 +47,8 @@ versions, and you review and approve them.
 
 ## Install
 
-Computronium runs on a single machine, either macOS on Apple silicon or Linux with KVM. It runs as your user, not as
-root.
+Computronium runs on a single machine: macOS on Apple silicon, Linux with KVM, or Windows on x86_64. It runs as your
+user, not as root or administrator.
 
 ```sh
 curl -fsSL https://computronium.causalens.com/install.sh | sh
@@ -59,6 +59,16 @@ curl -fsSL https://computronium.causalens.com/install.sh | sh
 `SHA256SUMS` (with `ssh-keygen`, so you need OpenSSH 8.1 or later). It unpacks the package into `~/computronium/app`
 and starts the launcher, which asks a few questions the first time it runs. If you already have an install, its data
 is kept.
+
+On Windows, run this in a regular PowerShell window (not as administrator):
+
+```powershell
+irm https://computronium.causalens.com/install.ps1 | iex
+```
+
+[`install.ps1`](install.ps1) does the same, installing into `%USERPROFILE%\computronium`. If the Microsoft Visual C++
+runtime (needed by PostgreSQL) is missing, it offers to install it. If the Windows Hypervisor Platform (needed for
+worker VMs) is off, it warns you.
 
 ### Production
 

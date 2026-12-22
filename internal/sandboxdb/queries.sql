@@ -155,15 +155,19 @@ SELECT * FROM sandboxes WHERE key = ? AND state IN ('standby', 'stopping', 'stop
 
 -- name: InsertBusySandbox :exec
 -- A kept command's fresh VM, of its image's current build.
-INSERT INTO sandboxes (id, key, image_id, build, cpu, memory_bytes, disk_bytes, binding, escalation, escalated_until, state, created_at, last_used)
+INSERT INTO sandboxes (id, key, image_id, build, cpu, memory_bytes, disk_bytes, binding, escalation, escalated_until, state, created_at, last_used, booted_at, runs, runs_since_boot)
 SELECT sqlc.arg(id), sqlc.arg(key), i.id, i.build, i.cpu, i.memory_bytes, i.disk_bytes, sqlc.arg(binding), sqlc.narg(escalation), sqlc.narg(escalated_until),
-    'busy', sqlc.arg(now), sqlc.arg(now)
+    'busy', sqlc.arg(now), sqlc.arg(now), sqlc.arg(now), 1, 1
 FROM images i WHERE i.id = sqlc.arg(image_id);
 
 -- name: ClaimIdle :execrows
 -- Hands an idle sandbox, standby or stopped as planned, to a command, unless it expired or its image moved on (a new
--- build or size) meanwhile, bound to the command's escalation.
+-- build or size) meanwhile, bound to the command's escalation, counting the run. booted_at is set when it boots again:
+-- stopped, or rebound to another escalation, which restarts it; runs_since_boot then starts over.
 UPDATE sandboxes SET state = 'busy', running = 1, last_used = sqlc.arg(now), expires_at = NULL,
+    booted_at = COALESCE(sqlc.narg(booted_at), sandboxes.booted_at),
+    runs = sandboxes.runs + 1,
+    runs_since_boot = CASE WHEN sqlc.narg(booted_at) IS NULL THEN sandboxes.runs_since_boot + 1 ELSE 1 END,
     escalation = sqlc.narg(escalation), escalated_until = sqlc.narg(escalated_until)
 WHERE sandboxes.id = sqlc.arg(id) AND sandboxes.state = sqlc.arg(state) AND sandboxes.expires_at > sqlc.arg(now)
   AND EXISTS (SELECT 1 FROM images i WHERE i.id = sandboxes.image_id AND i.state = 'ready' AND i.build = sandboxes.build

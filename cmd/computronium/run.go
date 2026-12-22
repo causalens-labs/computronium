@@ -10,10 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/causalens-labs/computronium/internal/buildinfo"
 )
 
 // Ports on 127.0.0.1, except compc's, which listens where the first run chose.
@@ -30,8 +33,27 @@ var compcURL = "http://127.0.0.1:" + strconv.Itoa(portCompc)
 const guestGateway = "100.96.0.1"
 
 // personalUse says what this launcher is for and where production setup is; it opens every run and the help.
-const personalUse = "Note: this runs Computronium in the foreground, for personal use and trials.\n" +
-	"For production, see ~/computronium/app/compose.yaml."
+var personalUse = "Note: this runs Computronium in the foreground, for personal use and trials." + productionNote
+
+// rebuildWarning opens the first start of a new version: worker images built with the old runtime keep running on it
+// until rebuilt, and nothing rebuilds them by itself.
+const rebuildWarning = `
+################################################################################
+#                                                                              #
+#   WARNING: COMPUTRONIUM WAS UPGRADED. WORKER IMAGES MAY NEED A REBUILD.      #
+#                                                                              #
+#   Workers keep running on images built with the old version until you        #
+#   rebuild them. Once Computronium is running, open Develop and click         #
+#   "Build all necessary images" to rebuild every image that needs it.         #
+#                                                                              #
+################################################################################
+`
+
+// upgraded says whether a start runs another version than the last one that started: never on the first run, which has
+// no images yet, and always for an install from before versions were saved.
+func upgraded(first bool, saved, version string) bool {
+	return !first && saved != version
+}
 
 // childNames are the children's names, as their pid files and logs are named.
 var childNames = []string{"postgres", "satchelfs_service", "sandbox_service", "compc_service"}
@@ -57,6 +79,7 @@ func run(ctx context.Context, dir string) error {
 		return err
 	}
 	defer lockFile.Close() //nolint:errcheck // closing releases the lock; the process exits next.
+	killChildrenOnExit()
 	start := startCommand(exe, dir)
 	// Deferred first, so it prints last: after every child has stopped.
 	defer func() {
@@ -97,6 +120,11 @@ func run(ctx context.Context, dir string) error {
 	if err = generateSecrets(env); err != nil {
 		return err
 	}
+	// A first run has no images to rebuild, even when it stops before everything is up.
+	version := buildinfo.Version(changelog)
+	if first {
+		env[keyVersion] = version
+	}
 	if err = writeEnv(secretsPath, env); err != nil {
 		return err
 	}
@@ -109,12 +137,16 @@ func run(ctx context.Context, dir string) error {
 	if err = initPostgres(ctx, bundle, filepath.Join(dir, "postgres"), env[keyPGPassword], filepath.Join(logs, "postgres.log")); err != nil {
 		return err
 	}
+	// Before any service starts, so it is seen before the progress lines; compc flags the images once it is up.
+	if upgraded(first, env[keyVersion], version) {
+		say("%s", rebuildWarning)
+	}
 	defer deleteVMs(ctx, bundle, filepath.Join(dir, "sandbox", "home"))
 	s := &supervisor{logs: logs, run: runDir, procs: nil, timing: defaultTiming}
 	defer s.stop()
 	if err = s.start(ctx, child{
 		name: "postgres", addr: "127.0.0.1:" + strconv.Itoa(portPostgres), argv: []string{filepath.Join(bundle, "postgres", "bin", "postgres"), "-D", filepath.Join(dir, "postgres")},
-		env: nil, ready: pgReady(env[keyPGPassword]), live: pgReady(env[keyPGPassword]),
+		env: nil, ready: pgReady(env[keyPGPassword]), live: pgReady(env[keyPGPassword]), drain: 0,
 	}); err != nil {
 		return err
 	}
@@ -141,6 +173,13 @@ func run(ctx context.Context, dir string) error {
 	_ = pushCompcSkill(ctx, bundle, env[keyCompcToken], setupLog) //nolint:errcheck // printed on its progress line.
 	if err = importFromAgora(ctx, bundle, env, setupLog); err != nil {
 		return err
+	}
+	// Saved once everything started, so a start that failed part way warns again on the next one.
+	if env[keyVersion] != version {
+		env[keyVersion] = version
+		if err = writeEnv(secretsPath, env); err != nil {
+			return err
+		}
 	}
 	printReady(env[keyListen], dir, secretsPath, start, first)
 	<-ctx.Done()
@@ -170,6 +209,9 @@ func firstSetup(ctx context.Context, bundle string, env map[string]string, a *an
 	return writeEnv(secretsPath, env)
 }
 
+// sandboxDrain is sandbox_service's SANDBOX_SHUTDOWN_GRACE: on a stop, how long its runs get to end and save.
+const sandboxDrain = 3 * time.Minute
+
 // services are satchelfs and sandbox, then compc, which needs both.
 func services(bundle, dir string, env map[string]string) []child {
 	bin := func(name string) string { return filepath.Join(bundle, "bin", name) }
@@ -178,22 +220,40 @@ func services(bundle, dir string, env map[string]string) []child {
 		{name: "satchelfs_service", addr: addr(portSatchelfs), argv: []string{bin("satchelfs_service")}, ready: httpReady("http://" + addr(portSatchelfs) + "/readyz"), live: httpReady("http://" + addr(portSatchelfs) + "/livez"), env: []string{
 			"DATABASE_URL=" + pgURL("satchelfs", env[keyStoreDB], "satchelfs"), "SATCHELFS_LISTEN_ADDR=" + addr(portSatchelfs),
 			"SATCHELFS_DATA_DIR=" + filepath.Join(dir, "satchelfs"), "SATCHELFS_ADMIN_TOKEN=" + env[keyStoreToken],
-		}},
+		}, drain: 0},
 		// Its own HOME keeps smolvm's machine registry and pack extractions in the state dir; virtio-net gives VMs the gateway.
 		{name: "sandbox_service", addr: addr(portSandbox), argv: []string{bin("sandbox_service")}, ready: httpReady("http://" + addr(portSandbox) + "/readyz"), live: httpReady("http://" + addr(portSandbox) + "/livez"), env: append([]string{
 			"HOME=" + filepath.Join(dir, "sandbox", "home"),
 			"SANDBOX_LISTEN_ADDR=" + addr(portSandbox), "SANDBOX_DATA_DIR=" + filepath.Join(dir, "sandbox", "data"),
 			"SANDBOX_ADMIN_TOKEN=" + env[keySandboxToken], "SANDBOX_SMOLVM_BIN=" + filepath.Join(bundle, "smolvm", "smolvm"),
 			"SANDBOX_AGENT_BIN=" + filepath.Join(bundle, "guest", "sandbox_agent"), "SANDBOX_SMOLVM_NET_BACKEND=virtio-net",
-		}, sandboxCapacity(env)...)},
+			"SANDBOX_SHUTDOWN_GRACE=" + sandboxDrain.String(),
+		}, append(sandboxCapacity(env), launcherEnv(env)...)...), drain: sandboxDrain},
 		// Guests get compc's and satchelfs' loopback URLs with the gateway as host.
 		{name: "compc_service", addr: net.JoinHostPort(env[keyListen], strconv.Itoa(portCompc)), argv: []string{bin("compc_service")}, ready: httpReady(compcURL + "/readyz"), live: httpReady(compcURL + "/livez"), env: append([]string{
 			"DATABASE_URL=" + pgURL("compc", env[keyCompcDB], "compc"), "COMPC_LISTEN_ADDR=" + net.JoinHostPort(env[keyListen], strconv.Itoa(portCompc)),
 			"COMPC_INSECURE_COOKIES=true", "COMPC_ENCRYPTION_KEY=" + env[keyEncryption], "COMPC_APPROVAL_SIGNING_KEY=" + env[keyApproval],
 			"COMPC_PUBLIC_URL=" + compcURL,
-			"COMPC_GUEST_GATEWAY=" + guestGateway, "COMPC_RUNTIME_DIR=" + filepath.Join(bundle, "runtime_dir"),
-		}, agoraEnv(env)...)},
+			"COMPC_RUNTIME_DIR=" + filepath.Join(bundle, "runtime_dir"),
+		}, append(agoraEnv(env), gatewayEnv(env)...)...), drain: 0},
 	}
+}
+
+// launcherEnv passes secrets.env's SANDBOX_LAUNCHER on when set: process runs workers unisolated on this host, for
+// testing where smolvm cannot run, such as Windows in a cloud VM.
+func launcherEnv(env map[string]string) []string {
+	if v, ok := env["SANDBOX_LAUNCHER"]; ok {
+		return []string{"SANDBOX_LAUNCHER=" + v}
+	}
+	return nil
+}
+
+// gatewayEnv is smolvm's gateway for compc; the process launcher's workers reach loopback directly.
+func gatewayEnv(env map[string]string) []string {
+	if env["SANDBOX_LAUNCHER"] == "process" {
+		return nil
+	}
+	return []string{"COMPC_GUEST_GATEWAY=" + guestGateway}
 }
 
 // agoraEnv passes secrets.env's COMPC_AGORA_URL on when set; empty opts out of update checks.
@@ -304,13 +364,24 @@ func startCommand(exe, dir string) string {
 	if home, err := os.UserHomeDir(); err != nil || dir != filepath.Join(home, "computronium") {
 		cmd += " --dir " + shellQuote(dir)
 	}
+	if runtime.GOOS == "windows" && strings.HasPrefix(cmd, `"`) {
+		// PowerShell runs a quoted path only after its call operator.
+		cmd = "& " + cmd
+	}
 	return cmd
 }
 
-// shellQuote single-quotes s unless it is only characters a shell leaves alone.
+// shellQuote quotes s unless it is only characters a shell leaves alone: single quotes for sh, double for Windows.
 func shellQuote(s string) string {
-	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+=:@,") == "" {
+	safe := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+=:@,"
+	if runtime.GOOS == "windows" {
+		safe += `\`
+	}
+	if s != "" && strings.Trim(s, safe) == "" {
 		return s
+	}
+	if runtime.GOOS == "windows" {
+		return `"` + s + `"`
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

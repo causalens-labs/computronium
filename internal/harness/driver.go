@@ -35,10 +35,14 @@ type driver interface {
 	transcriptMissing(m Manager, h sessionHead) bool
 	// skillsDir is the dir the harness discovers skills in on its own, empty for none.
 	skillsDir(m Manager, home string) string
+	// skillName is the name a skill is linked under, its slug unless the harness would skip a skill of that name.
+	skillName(slug string) string
 	// invocation maps a --models model to the harness's call.
 	invocation(model modelproviders.Model) (modelproviders.Invocation, error)
 	// hook is how updates-hook talks to the harness at a tool boundary.
 	hook() hookKind
+	// stdin is the turn's message as the harness reads it on stdin.
+	stdin(message string) string
 }
 
 // hookKind is how a harness runs updates-hook (see UpdatesHook).
@@ -51,11 +55,14 @@ const (
 	hookSteer
 	// hookPostToolUse harnesses run it as a PostToolUse hook: its input marks a subagent's call, and it prints hook JSON.
 	hookPostToolUse
+	// hookPreInvocation harnesses (agy) run it before each model call: its input tells a turn's first call and a subagent's,
+	// and it prints the steps to inject.
+	hookPreInvocation
 )
 
 // driverDefaults answer for a harness that needs no env or files beyond its argv, owns no conversation ID, reports no init
 // event, names no tools for shared code to list, caps no output, keeps no transcript to check, discovers no skills and runs
-// no updates hook.
+// no updates hook, and pass the message on stdin as is.
 type driverDefaults struct{}
 
 func (driverDefaults) env(Session) []string                        { return nil }
@@ -67,10 +74,23 @@ func (driverDefaults) tools(Session) []string                      { return nil 
 func (driverDefaults) capsOutput(*ModelConfig) bool                { return false }
 func (driverDefaults) transcriptMissing(Manager, sessionHead) bool { return false }
 func (driverDefaults) skillsDir(Manager, string) string            { return "" }
+func (driverDefaults) skillName(slug string) string                { return shortName(slug) }
 func (driverDefaults) hook() hookKind                              { return hookNone }
+func (driverDefaults) stdin(message string) string                 { return message }
 
 // registry is every harness, in the order help and errors list them.
-var registry = []driver{claudeDriver{driverDefaults{}}, codexDriver{driverDefaults{}}, piDriver{driverDefaults{}}, opencodeDriver{driverDefaults{}}, testDriver{driverDefaults{}}}
+//
+// Adding a harness: its driver file here with tests and JSONL fixtures in testdata/, listed here; then, as tests and
+// --help point out:
+//   - go/internal/modelproviders: its Harness* constant in HarnessNames, credentialKeys, and nativeHarnesses if native.
+//   - go/cmd/harness/main.go: its HARNESS_<NAME>_BIN config field and harnessBins entry, the run help's per-harness
+//     notes, and updates-hook's --kind usage if it runs the hook.
+//   - The API enum WorkerModel.Harness (go/internal/compcapi/workermodel.go), then mise run go:generate and
+//     frontend:generate; frontend provider presets and texts naming harnesses (routes/models/presets.ts, connect-ai).
+//   - Its capability assets/core/capabilities/<name>/ (binary, auth, skills dir), the compc cache policy
+//     go/internal/compcache/default.json for its session dirs, and models.md#harness-auth in the compc skill.
+//   - An e2e test in e2e_test.go (mise run harness:e2e, which passes its key too).
+var registry = []driver{claudeDriver{driverDefaults{}}, codexDriver{driverDefaults{}}, piDriver{driverDefaults{}}, opencodeDriver{driverDefaults{}}, agyDriver{driverDefaults{}}, dshDriver{driverDefaults{}}, testDriver{driverDefaults{}}}
 
 // drivers indexes registry by name. Entry points taking a harness name resolve it with lookup; past begin, which does, a
 // session's harness is known and Session.driver indexes this directly.

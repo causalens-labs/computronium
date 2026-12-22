@@ -8,18 +8,23 @@ import (
 	"time"
 
 	"github.com/causalens-labs/computronium/internal/sandboxdb"
+	"github.com/causalens-labs/computronium/internal/sandboxdb/gen"
 )
 
 // VM is a VM holding host capacity: a build's, a running command's, or one a keyed command kept.
 type VM struct {
-	ID        string     `json:"id"                   doc:"The running command's id, the image's for a build, else the kept VM's"`
-	Kind      string     `json:"kind"                 enum:"build,command"`
-	State     string     `json:"state"                enum:"active,idle,stopping,stopped" doc:"active: a build or command runs in it. idle: running with nothing to run, kept for its key's next command. stopping: shutting down, keeping its disk. stopped: shut down to make room, only its disk kept"`
-	ImageID   string     `json:"image_id"`
-	Key       string     `json:"key,omitempty"        doc:"The keep key it serves or is kept for"`
-	Resources Resources  `json:"resources"            doc:"Its size; stopped, it holds only its disk"`
-	Since     time.Time  `json:"since"                doc:"Active: when it started. Idle or stopped: when its last command ended"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty" doc:"When an idle or stopped VM is removed"`
+	ID            string     `json:"id"                   doc:"The VM's id, the same across the commands a kept VM serves (an unkept command's VM has the command's id); the image's for a build"`
+	Kind          string     `json:"kind"                 enum:"build,command"`
+	State         string     `json:"state"                enum:"active,idle,stopping,stopped" doc:"active: a build or command runs in it. idle: running with nothing to run, kept for its key's next command. stopping: shutting down, keeping its disk. stopped: shut down to make room, only its disk kept"`
+	ImageID       string     `json:"image_id"`
+	Key           string     `json:"key,omitempty"        doc:"The keep key it serves or is kept for"`
+	Resources     Resources  `json:"resources"            doc:"Its size; stopped, it holds only its disk"`
+	Since         time.Time  `json:"since"                doc:"Active: when it started. Idle or stopped: when its last command ended"`
+	CreatedAt     time.Time  `json:"created_at"           doc:"When the VM was created: a kept VM's first boot, an unkept command's start, a build's"`
+	BootedAt      time.Time  `json:"booted_at"            doc:"When the VM last booted: created, or booted again from its disk after a stop"`
+	Runs          int64      `json:"runs"            doc:"How many commands the VM took, the running one included; 0 for a build"`
+	RunsSinceBoot int64      `json:"runs_since_boot" doc:"How many of them since booted_at"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty" doc:"When an idle or stopped VM is removed"`
 }
 
 // vmList is small, as each VM holds host capacity, so it is not paginated (ADR 0010).
@@ -47,28 +52,43 @@ func (s *Service) listVMs(ctx context.Context, _ *struct{}) (*struct{ Body vmLis
 	if err != nil {
 		return nil, fail(ctx, err)
 	}
-	size, key := map[string]Resources{}, map[string]string{}
+	size, sandbox := map[string]Resources{}, map[string]gen.Sandbox{}
 	items := []VM{}
 	for _, i := range images {
 		size[i.ID] = resources(Capacity{CPU: i.Cpu, MemoryBytes: i.MemoryBytes, DiskBytes: i.DiskBytes})
 		if i.State == sandboxdb.ImageBuilding {
-			items = append(items, VM{ID: i.ID, Kind: "build", State: "active", ImageID: i.ID, Key: "", Resources: size[i.ID], Since: parseTime(i.UpdatedAt), ExpiresAt: nil})
+			at := parseTime(i.UpdatedAt)
+			items = append(items, VM{ID: i.ID, Kind: "build", State: "active", ImageID: i.ID, Key: "", Resources: size[i.ID], Since: at, CreatedAt: at, BootedAt: at, Runs: 0, RunsSinceBoot: 0, ExpiresAt: nil})
 		}
 	}
 	for _, sb := range kept {
-		key[sb.ID] = sb.Key
+		sandbox[sb.ID] = sb
 	}
-	// A busy kept VM, or one whose command is still recorded running, is that command's, listed here alone.
+	// A busy kept VM, or one whose command is still recorded running, is listed here alone, as active.
 	running := map[string]bool{}
 	for _, c := range cmds {
 		if c.State == sandboxdb.CommandRunning {
 			running[c.SandboxID.String] = true
-			items = append(items, VM{ID: c.ID, Kind: "command", State: "active", ImageID: c.ImageID, Key: key[c.SandboxID.String], Resources: size[c.ImageID], Since: parseTime(c.StartedAt.String), ExpiresAt: nil})
+			// An unkept command's VM, with no sandbox row, booted when it started and runs only it.
+			at := parseTime(c.StartedAt.String)
+			created, booted, runs, sinceBoot := at, at, int64(1), int64(1)
+			sb, ok := sandbox[c.SandboxID.String]
+			if ok {
+				created, booted, runs, sinceBoot = parseTime(sb.CreatedAt), parseTime(sb.BootedAt), sb.Runs, sb.RunsSinceBoot
+			}
+			items = append(items, VM{
+				ID: cmp.Or(c.SandboxID.String, c.ID), Kind: "command", State: "active", ImageID: c.ImageID, Key: sb.Key, Resources: size[c.ImageID],
+				Since: at, CreatedAt: created, BootedAt: booted, Runs: runs, RunsSinceBoot: sinceBoot, ExpiresAt: nil,
+			})
 		}
 	}
 	for _, sb := range kept {
 		if state := keptState(sb.State); state != "" && !running[sb.ID] {
-			items = append(items, VM{ID: sb.ID, Kind: "command", State: state, ImageID: sb.ImageID, Key: sb.Key, Resources: sandboxView(sb).Resources, Since: parseTime(sb.LastUsed), ExpiresAt: parseNullTime(sb.ExpiresAt)})
+			items = append(items, VM{
+				ID: sb.ID, Kind: "command", State: state, ImageID: sb.ImageID, Key: sb.Key, Resources: sandboxView(sb).Resources,
+				Since: parseTime(sb.LastUsed), CreatedAt: parseTime(sb.CreatedAt), BootedAt: parseTime(sb.BootedAt),
+				Runs: sb.Runs, RunsSinceBoot: sb.RunsSinceBoot, ExpiresAt: parseNullTime(sb.ExpiresAt),
+			})
 		}
 	}
 	rank := map[string]int{"active": 0, "idle": 1, "stopping": 2, "stopped": 3}

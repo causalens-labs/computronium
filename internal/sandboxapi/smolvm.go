@@ -28,7 +28,7 @@ const smolvmRunning = "running"
 // packFileExt is what smolvm writes for a pack; the image id is the file's name.
 const packFileExt = ".smolmachine"
 
-// removeTimeout bounds deleting a machine, which also runs after the caller's context ended.
+// removeTimeout bounds deleting a machine or pack, which also runs after the caller's context ended.
 const removeTimeout = 2 * time.Minute
 
 // cancelTimeout bounds delivering a cancel to the agent.
@@ -53,9 +53,7 @@ type SmolvmConfig struct {
 	Prefix string
 	// NetBackend is every machine's smolvm --net-backend; empty is smolvm's choice.
 	NetBackend string
-	// ExtractionsDir is where smolvm extracts a pack on its first create; empty means ~/.cache/smolvm/vms/_shared.
-	ExtractionsDir string
-	Logger         *slog.Logger
+	Logger     *slog.Logger
 }
 
 // SmolvmLauncher runs one smolvm machine per sandbox from its image's pack, driving the smolvm CLI, which needs no
@@ -81,7 +79,7 @@ func NewSmolvmLauncher(cfg SmolvmConfig) (*SmolvmLauncher, error) {
 	if err := os.MkdirAll(cfg.PacksDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create packs dir: %w", err)
 	}
-	// Absolute, as smolvm records a pack's path, so its extraction can be found by it.
+	// Absolute, so the pack paths given to smolvm do not depend on its working dir.
 	packsDir, err := filepath.Abs(cfg.PacksDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve packs dir: %w", err)
@@ -128,6 +126,7 @@ func (l *SmolvmLauncher) basePackFile(id string) string {
 // smolvm runs the CLI and returns its stdout; log, when set, gets the command line (logLine) and its output.
 func (l *SmolvmLauncher) smolvm(ctx context.Context, log io.Writer, env []string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, l.cfg.Bin, args...) // #nosec G204 -- the configured smolvm, with arguments the service builds and no shell.
+	cmd.SysProcAttr = ownGroup()
 	if len(env) > 0 {
 		cmd.Env = append(os.Environ(), env...)
 	}
@@ -401,11 +400,8 @@ func (l *SmolvmLauncher) Build(ctx context.Context, spec ImageSpec, log io.Write
 		return 0, err
 	}
 	if base != "" {
-		// The previous pack and its extractions, under either name, go before the new pack's is made.
-		if err = os.Remove(base); err != nil {
-			return 0, fmt.Errorf("delete the previous pack: %w", err)
-		}
-		if err = l.removeExtraction(base, l.packFile(spec.ID)); err != nil {
+		// The previous pack and its extraction go before the new pack's is made.
+		if err = l.removePack(ctx, base); err != nil {
 			return 0, err
 		}
 	}
@@ -428,51 +424,29 @@ func (l *SmolvmLauncher) RemoveImage(ctx context.Context, id string) error {
 	delete(l.packLocks, id)
 	l.packLocksMu.Unlock()
 	err := errors.Join(l.remove(ctx, l.buildMachine(id)), l.remove(ctx, l.warmMachine(id)))
-	for _, path := range []string{l.packFile(id), l.basePackFile(id), filepath.Join(l.cfg.PacksDir, id)} {
-		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			err = errors.Join(err, fmt.Errorf("delete pack file: %w", rmErr))
-		}
+	for _, path := range []string{l.packFile(id), l.basePackFile(id)} {
+		err = errors.Join(err, l.removePack(ctx, path))
 	}
-	return errors.Join(err, l.removeExtraction(l.packFile(id), l.basePackFile(id)))
+	if rmErr := os.Remove(filepath.Join(l.cfg.PacksDir, id)); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+		err = errors.Join(err, fmt.Errorf("delete pack stub: %w", rmErr))
+	}
+	return err
 }
 
-// removeExtraction deletes smolvm's extractions of the pack files (~10x a pack): a <sha> dir beside <sha>.artifact-source.json,
-// which names the pack (smolvm 1.32.4, 1.37.0). smolvm pack prune would do it, but it is global and slow.
-func (l *SmolvmLauncher) removeExtraction(packFiles ...string) error {
-	dir := l.cfg.ExtractionsDir
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return fmt.Errorf("find smolvm's extractions: %w", err)
-		}
-		dir = filepath.Join(home, ".cache", "smolvm", "vms", "_shared")
+// removePack deletes smolvm's extraction of a pack (~10x its size), then the pack; a missing pack is a no-op. The prune
+// needs the file, as it names the extraction by the pack's checksum, and skips an extraction a machine still uses;
+// smolvm's own trim on machine delete frees that one later. Like remove, it outlives the caller's context.
+func (l *SmolvmLauncher) removePack(ctx context.Context, path string) error {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	sources, err := filepath.Glob(filepath.Join(dir, "*.artifact-source.json"))
-	if err != nil {
-		return fmt.Errorf("list smolvm's extractions: %w", err)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeTimeout)
+	defer cancel()
+	if _, err := l.smolvm(ctx, nil, nil, "pack", "prune", "--artifact", path); err != nil {
+		return err
 	}
-	for _, source := range sources {
-		var src struct {
-			CanonicalPath string `json:"canonical_path"`
-		}
-		data, readErr := os.ReadFile(source) // #nosec G304 -- smolvm's own cache.
-		if readErr != nil || json.Unmarshal(data, &src) != nil || !slices.Contains(packFiles, src.CanonicalPath) {
-			continue
-		}
-		// The dir goes first, so a failure leaves the source file for the next attempt to find it.
-		sha := strings.TrimSuffix(source, ".artifact-source.json")
-		if err = os.RemoveAll(sha); err != nil {
-			return fmt.Errorf("delete pack extraction: %w", err)
-		}
-		siblings, globErr := filepath.Glob(sha + ".*")
-		if globErr != nil {
-			return fmt.Errorf("list pack extraction files: %w", globErr)
-		}
-		for _, f := range siblings {
-			if err = os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("delete pack extraction file: %w", err)
-			}
-		}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("delete pack: %w", err)
 	}
 	return nil
 }
@@ -692,6 +666,7 @@ func (l *SmolvmLauncher) Connect(ctx context.Context, id, kind string) (io.ReadW
 	// #nosec G204 -- the configured smolvm, with arguments the service builds and a kind the API validated.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), l.cfg.Bin, "machine", "exec", "--name", l.sandboxMachine(id), "--user", "root", "-i", "--",
 		sandboxagent.AgentPath, "connect", "--kind", kind)
+	cmd.SysProcAttr = ownGroup()
 	return startConn(cmd)
 }
 

@@ -1,4 +1,4 @@
-// Command harness runs a claude, codex, pi or opencode turn in the foreground and prints its normalized session; see `harness --help`.
+// Command harness runs a claude, codex, pi, opencode, agy or dsh turn in the foreground and prints its normalized session; see `harness --help`.
 package main
 
 import (
@@ -25,7 +25,7 @@ import (
 	"github.com/causalens-labs/computronium/internal/harness"
 )
 
-var long = `Run one claude, codex, pi or opencode turn in the foreground and print the session as JSON.
+var long = `Run one claude, codex, pi, opencode, agy or dsh turn in the foreground and print the session as JSON.
 
 harness run starts the harness as a child, parses its output as it arrives, records every item in the session store
 (HARNESS_DIR, harness.sqlite) and prints the final session on exit. Its id is also logged to stderr when the turn
@@ -66,6 +66,8 @@ type config struct {
 	Codex      string        `env:"HARNESS_CODEX_BIN"  envDefault:"codex"               help:"codex executable"`
 	Pi         string        `env:"HARNESS_PI_BIN"     envDefault:"pi"                  help:"pi executable"`
 	Opencode   string        `env:"HARNESS_OPENCODE_BIN" envDefault:"opencode"        help:"opencode executable"`
+	Agy        string        `env:"HARNESS_AGY_BIN"    envDefault:"agy"                 help:"agy (Antigravity CLI) executable"`
+	Dsh        string        `env:"HARNESS_DSH_BIN"    envDefault:"dsh"                 help:"dsh (DeepSeek Harness) executable"`
 	CodexDir   string        `env:"CODEX_HOME" help:"codex config directory (default ~/.codex); large prompts use file-based profiles"`
 	// Read so a retried first turn resumes the transcript claude saved before it crashed.
 	ClaudeDir       string `env:"CLAUDE_CONFIG_DIR" help:"claude config directory (default ~/.claude); its skills/ gets claude sessions' skill links"`
@@ -76,6 +78,12 @@ type config struct {
 	CompcToken string `env:"COMPC_TOKEN" help:"the lane run's worker token (cwt_...), for --upload-to-compc and its MCP connections"`
 	// A --rejection-check callback's --models, which harness decide defaults to.
 	Models string `env:"HARNESS_MODELS" help:"harness decide's --models when it is unset"`
+	// Set by --sub-agent for its harness, so a sub-agent cannot start one.
+	SubAgent bool `env:"HARNESS_SUB_AGENT" help:"set in a --sub-agent run's harness, where --sub-agent is refused"`
+	// Set when --sub-agent re-ran itself under compc secrets exec, so it does so once.
+	SubAgentSecrets bool `env:"HARNESS_SUB_AGENT_SECRETS" help:"set when --sub-agent already re-ran under compc secrets exec --model-providers"`
+	// The worker's SOP files, whose models.json --sub-agent defaults --models to.
+	SOPDir string `env:"COMPC_SOP_DIR" help:"a worker's SOP dir, whose models.json is --sub-agent's default --models"`
 }
 
 // exitError carries an exit code chosen by the command rather than by the error type, and the session whose turn failed.
@@ -139,7 +147,7 @@ func newRoot() *cobra.Command {
 	var manager harness.Manager
 	var cfg config
 	root := &cobra.Command{
-		Use: "harness", Short: "Run one claude, codex, pi or opencode turn in the foreground and print its normalized session.", Long: long,
+		Use: "harness", Short: "Run one claude, codex, pi, opencode, agy or dsh turn in the foreground and print its normalized session.", Long: long,
 		Example: example, Version: buildinfo.String("harness", changelog), SilenceErrors: true, SilenceUsage: true,
 	}
 	root.CompletionOptions.DisableDefaultCmd = true
@@ -168,7 +176,7 @@ func newRoot() *cobra.Command {
 			Store:     harness.Store{Dir: cfg.Dir},
 			Bins:      harnessBins(cfg, self),
 			Self:      self,
-			ClaudeDir: cfg.ClaudeDir, CodexDir: cfg.CodexDir, SkillsDir: cfg.SkillsDir, CapabilitiesDir: cfg.CapabilitiesDir,
+			ClaudeDir: cfg.ClaudeDir, CodexDir: cfg.CodexDir, AgyDir: filepath.Join(home, ".gemini"), SkillsDir: cfg.SkillsDir, CapabilitiesDir: cfg.CapabilitiesDir,
 			SkillLinks: nil,
 			Logger:     slog.New(slog.NewJSONHandler(os.Stderr, nil)),
 		}
@@ -182,7 +190,7 @@ func newRoot() *cobra.Command {
 // harnessBins maps each harness to its executable: cfg's, or this executable for the test harness.
 func harnessBins(cfg config, self string) map[string]string {
 	return map[string]string{
-		"claude": cfg.Claude, "codex": cfg.Codex, "pi": cfg.Pi, "opencode": cfg.Opencode, harness.TestHarness: self,
+		"claude": cfg.Claude, "codex": cfg.Codex, "pi": cfg.Pi, "opencode": cfg.Opencode, "agy": cfg.Agy, "dsh": cfg.Dsh, harness.TestHarness: self,
 	}
 }
 
@@ -191,14 +199,14 @@ func runCommand(manager *harness.Manager, cfg *config) *cobra.Command {
 	var updates harness.Updates
 	var check harness.Check
 	var inputFile, traceTo, logTo, models, mcpServers, mcpSecretsCommand string
-	var cleanup, template, resumeLatest, upload bool
+	var cleanup, template, resumeLatest, upload, subAgent bool
 	var timeout time.Duration
 	var reject rejection
 	var rejectionFile, rejectionContext string
 	// rejected is the run's rejection, set by its gate.
 	var rejected *harness.Rejection
 	cmd := &cobra.Command{
-		Use:   "run [--harness NAME] --model MODEL [--models FILE] [--skills SLUG|PATH,...] [--capability-skills] [--capability-mcp] [--mcp-servers CMD] [--mcp-secrets-command CMD] [--lean [--no-tools]] [--effort LEVEL] [--max-tokens N] [--file PATH [--cleanup]] [--template] [--resume ID | --resume-latest [--resume-max-context TOKENS] [--resume-max-age DURATION] [--resume-message TEXT]] [--updates CMD [--updates-interval D] [--updates-max-turns N]] [--check CMD [--check-max-turns N] [--check-failed CMD]] [--rejection-check FILE [--rejection-context CMD]] [MESSAGE|-]",
+		Use:   "run [--harness NAME] --model MODEL [--models FILE] [--skills SLUG|PATH,...] [--capability-skills] [--capability-mcp] [--mcp-servers CMD] [--mcp-secrets-command CMD] [--lean [--no-tools]] [--effort LEVEL] [--max-tokens N] [--file PATH [--cleanup]] [--template] [--resume ID | --resume-latest [--resume-max-context TOKENS] [--resume-max-age DURATION] [--resume-message TEXT]] [--updates CMD [--updates-interval D] [--updates-max-turns N]] [--check CMD [--check-max-turns N] [--check-failed CMD]] [--rejection-check FILE [--rejection-context CMD]] [--sub-agent] [MESSAGE|-]",
 		Args:  cobra.MaximumNArgs(1),
 		Short: "Run one turn in the foreground and print the session (with its id) when it ends",
 		Long: `Run a turn with a positional message (or - for stdin), or --file PATH, and print the session as JSON when it ends.
@@ -213,42 +221,47 @@ system prompt, working directory, skills, MCP servers and --lean apply, so those
 effort of this and later turns, else the session's applies. Only one run holds a session at a time (exit 4).
 --models FILE makes --model KEY a key of FILE, a JSON object of models ({KEY: {"model_provider": {"type", "extra"}, "id",
 "params", "harness"}}, a Computronium worker's models.json), run on --harness or, when it is empty, the model's harness, else the
-provider's native one (anthropic claude, openai codex, google and openai-compatible pi). The harness gets the model id (provider/id for pi and opencode), its effort
-param as --effort (--effort is then refused) and, for an openai-compatible provider on pi or opencode, a provider "custom"
+provider's native one (anthropic claude, openai codex, google and openai-compatible pi; agy runs google's). The harness gets the model id (provider/id for pi, opencode and dsh), its effort
+param as --effort (--effort is then refused) and, for an openai-compatible provider on pi, opencode or dsh, a provider "custom"
 registered per session, its key read from the env key the provider's api_key_env names and its headers' $NAME values likewise. No key is checked: the env configures
 the harness's auth (compc secrets exec --model-providers adds a worker's), and a missing key fails the turn with the harness's auth
 error. For codex, OPENAI_BASE_URL becomes its openai_base_url config. A "kind": "decision" model of FILE never runs as
 --model: it is called by its key, e.g. by the rejection check. The session keeps the env and provider (model_config, its dir's model.json), so its later turns run as it started, except the effort: a resumed run takes the run's. Without --models,
---model is passed to the harness as is.
+--model is passed to the harness as is; dsh takes only a --models openai-compatible model.
 --resume-latest resumes the newest session in the store (by creation) matching the harness, model (after --models) and
 model_config given, when the policy allows, else starts a new session from this run's own --harness/--model/--system-prompt/--skills/--lean/--effort/--cwd. A
 session qualifies when it has a harness conversation to continue, matches --harness and --model when
 given, was started with --lean exactly when this run is, its saved claude transcript still exists and, with --capability-mcp, it runs the MCP servers a new one would. --resume-max-context TOKENS refuses a session whose latest turn's
 context_tokens is above it (unset or 0: no limit; unrecorded never blocks), and --resume-max-age DURATION one whose latest
-turn ended longer ago (unset: no limit). context_tokens is the context window use after the turn, reported by claude, pi and
-opencode and estimated for codex. A resumed run ignores the new-session flags but --effort (or the --models effort param),
+turn ended longer ago (unset: no limit). context_tokens is the context window use after the turn, reported by claude, pi,
+opencode, agy and dsh and estimated for codex. A resumed run ignores the new-session flags but --effort (or the --models effort param),
 which it runs at when set, runs the session as it was otherwise and takes --resume-message as its
 message, else MESSAGE; a new session takes MESSAGE only, so --resume-message alone suffices when resuming is certain. --template
 expands only the message used. One JSON log line on stderr says "resuming session" or "starting new session" and why (none found, no conversation,
 transcript missing, lean changed, mcp servers changed, too large, too old). It excludes --resume; never passing it is the "never" policy. A
-resume needs HARNESS_DIR and the harness's own dirs (~/.claude, ~/.codex, ~/.pi; opencode's database is in the session dir) together.
+resume needs HARNESS_DIR and the harness's own dirs (~/.claude, ~/.codex, ~/.pi, ~/.gemini for agy; opencode's database and dsh's home are in the session dir) together.
 --skills takes skill slugs in HARNESS_SKILLS_DIR, or a path to a skill dir (with a slash); a new session then replaces
-every symlink in the harness's own skills dir (CLAUDE_CONFIG_DIR/skills, ~/.agents/skills for codex, pi and opencode) with links to
+every symlink in the harness's own skills dir (CLAUDE_CONFIG_DIR/skills, ~/.agents/skills for codex, pi, opencode and dsh, ~/.gemini/config/skills for agy) with links to
 its skills, leaving real skill dirs alone; a resume links them again. Each turn sees the skills as they are on disk.
+dsh takes no underscores in a skill's name, so it gets setup_interview as setup-interview.
 --capability-skills (new sessions) adds after them each skills[].path of every HARNESS_CAPABILITIES_DIR/*/capability.json,
-in dir name order. An unreadable manifest, a path that is not an absolute skill dir, or a slug another skill has warns on
+in dir name order. An unreadable manifest, a path that is not an absolute skill dir, or a name another skill has warns on
 stderr and is skipped; a missing dir adds nothing.
 --capability-mcp (new sessions) runs every mcp_servers[] server of every HARNESS_CAPABILITIES_DIR/*/capability.json,
 each turn of the session (kept in its dir's mcp-servers.json). Each gets its env plus, by name and never by value, each
 key of its capability's secrets set in the run's env (a lane run's has its credential bundles' placeholders, and
 compc secrets exec adds env bundles: run.sh's --model-providers only the model providers'): claude by an
 --mcp-config file, codex by --config mcp_servers.NAME (env_vars), pi by an extension in the session dir registering them
-with direct exposure, opencode by its session config (codemode off). Only codex limits a server to those keys: claude,
-pi and opencode servers inherit the run's whole env, so they see every secret in it. --mcp-secrets-command CMD (new sessions)
+with direct exposure, opencode by its session config (codemode off), agy by the session's own agent
+(~/.gemini/config/agents/harness-ID.md, which also holds its system prompt and tools, inheriting none of the user's
+servers), dsh by its session overlay. Only codex and dsh limit a server to those keys (dsh passes the rest of the env
+without names holding KEY, TOKEN, SECRET or PASSWORD): claude, pi, opencode and agy servers inherit the run's whole env, so
+they see every secret in it. --mcp-secrets-command CMD (new sessions)
 runs a stdio server whose secret keys the env lacks as CMD KEY,... -- COMMAND, so it reads them itself and no other
-process sees them; codex then also passes it the COMPC_*, XDG_STATE_HOME and SSL_CERT_* keys CMD needs: lane runs give 'compc secrets exec --missing-ok --keys'. A remote server (url, headers)
+process sees them; codex and dsh then also pass it the COMPC_*, XDG_STATE_HOME and SSL_CERT_* keys CMD needs: lane runs give 'compc secrets exec --missing-ok --keys'. A remote server (url, headers)
 gets each header naming a secrets key (${KEY} or Authorization's Bearer ${KEY}) set in the run's env by name too: ${KEY}
-for claude and pi, {env:KEY} for opencode, env_http_headers or bearer_token_env_var for codex. Names keep letters,
+for claude and pi, {env:KEY} for opencode, env_http_headers or bearer_token_env_var for codex, process.env.KEY for dsh; agy expands none, so its
+agent file holds the key's value (in a lane run, the credential placeholder). Names keep letters,
 digits, _ and -, other characters become _. A server without a command or valid url and headers, or named like an
 earlier one, warns on stderr and is skipped. --lean keeps them: pi's built-in MCP support and its mcp__NAME__* tools are
 added back, and opencode's lean agent allows NAME_* tools.
@@ -256,14 +269,15 @@ added back, and opencode's lean agent allows NAME_* tools.
 {name, command, env, url, headers, secrets} after them, whether or not --capability-mcp is set; a failing CMD, bad JSON or
 an invalid or duplicate server fails the run. Computronium's lane runs use 'compc self mcp-servers' for their granted connections.
 --lean (new sessions) is for turns that are not coding work, like a chat reply: --system-prompt replaces the harness's
-own coding-agent prompt instead of being appended to it, the tools are a shell and file reading (plus what skills
+own coding-agent prompt instead of being appended to it (agy's always replaces part of its own prompt), the tools are a shell and file reading (plus what skills
 need), and nothing ambient loads: no context files (AGENTS.md, CLAUDE.md), project settings, bundled skills, web
 search or claude's other MCP servers. The session's --skills and --capability-mcp servers still apply. It cuts a simple turn from 15-20k input tokens to 1-7k on claude
-and codex. Every run, lean or not, turns off the harness's telemetry and update and version checks.
---max-tokens N caps the model's output tokens per response for this run: claude by CLAUDE_CODE_MAX_OUTPUT_TOKENS, pi and
-opencode as the output limit of the custom provider a --models openai-compatible model registers. codex has no cap, and pi
+and codex. dsh has no lean mode and fails such a turn. Every run, lean or not, turns off the harness's telemetry and update
+and version checks. dsh takes --system-prompt as its home's AGENTS.md, the first of the instruction files it loads.
+--max-tokens N caps the model's output tokens per response for this run: claude by CLAUDE_CODE_MAX_OUTPUT_TOKENS, pi,
+opencode and dsh as the output limit of the custom provider a --models openai-compatible model registers. codex and agy have no cap, and pi
 and opencode built-in models take their own catalog's: those warn on stderr and run uncapped.
---no-tools (new sessions, with --lean) gives the model no tools at all (no skills or MCP servers either) and links no skills, for a one-shot answer such as
+--no-tools (new sessions, with --lean) gives the model no tools at all, but agy's manage_task (no skills or MCP servers either) and links no skills, for a one-shot answer such as
 a thread title; the harness's skills dir is left alone, so it can run beside another session.
 
 --template replaces each {{sh: CMD}} in the message and system prompt (CMD is everything up to the next }}) with
@@ -282,15 +296,16 @@ and empty otherwise, so a CMD can print only what changed since (compc memory sh
 arrive; a write failure warns on stderr and keeps the exit code. --timeout cancels the run, with any --updates turns, after that long
 (default: only the runtime limit applies).
 --upload-to-compc posts the turn into the lane run of COMPC_TOKEN (compc lanes emit) as it runs: each assistant message as a
-text element, its plaintext reasoning (pi, opencode) as a thinking element (claude's thinking has no text: a claude thinking block with text is a mislabelled reply and posts as text) and each tool call as a tool_call element with name, input and tool_id when it starts, its output and is_error added when it ends (posted whole when the harness reports it only finished); a claude subagent's elements also carry parent, the
+text element, its plaintext reasoning (pi, opencode, dsh) as a thinking element (claude's thinking has no text: a claude thinking block with text is a mislabelled reply and posts as text) and each tool call as a tool_call element with name, input and tool_id when it starts, its output and is_error added when it ends (posted whole when the harness reports it only finished); a claude subagent's elements also carry parent, the
 tool_id of the call that spawned it. Uploads are best effort and never fail the turn: a failed post is retried in order (1s doubling to 30s, an Idempotency-Key per element so Computronium
 writes it once; a 4xx but 408 and 429 drops it), and after the turn the rest gets 15s, even when cancelled; what is left is an upload_incomplete warning on stderr, keeping the exit
 code. The run's exit 0 checkpoints the elements.
 --updates CMD hands new lane events to the model while the run works, for any harness, new session or resumed. CMD (e.g.
-compc lanes updates) runs with /bin/sh -c in the session's cwd and the run's env, for at most 30s; a failure or timeout is
-logged to stderr and counts as no output. At a tool boundary of the main agent (not a subagent) it runs at most once per
---updates-interval (default 2s, a flocked ID/updates-checked file in HARNESS_DIR), and its output reaches the model: pi and opencode as a steered user message (an extension or
-plugin in the session dir), claude and codex as PostToolUse hook context. The hooks run harness updates-hook. After each
+compc lanes updates) runs with /bin/sh -c in the session's cwd and the run's env, for at most 30s; a failure or timeout
+counts as no output, and is logged to stderr only when CMD ran after a turn. At a tool boundary of the main agent (not a
+subagent) it runs at most once per
+--updates-interval (default 2s, a flocked ID/updates-checked file in HARNESS_DIR), and its output reaches the model: pi, opencode and dsh as a user message (an extension or
+plugin in the session dir), claude and codex as PostToolUse hook context, agy as a user message from a PreInvocation hook, which --lean turns off. The hooks run harness updates-hook. After each
 turn that succeeds CMD always runs, and its output is the message of another turn of the session, at most
 --updates-max-turns (default 5) more. Every update delivered is recorded in the session as a user item.
 --check CMD makes done a command: after a turn succeeds and no updates are pending (they go first), CMD runs with
@@ -305,6 +320,20 @@ failing output)}. No check follows a
 failed, cancelled or timed out turn.
   harness run --harness claude --model sonnet --check 'go test ./... 2>&1 | tail -50' \
     --check-failed 'cat > check-failed.txt' 'Fix the failing tests'
+--sub-agent runs the turn as a sub-agent of the agent that runs it, e.g. a claude session asking a codex model:
+stdout is the last turn's final reply alone, and stderr ends with a JSON line {"msg": "sub-agent ended", "session_id", "usage"}
+(this run's turns summed; cost_usd only from claude), so --resume ID --sub-agent asks a follow-up. Errors and exit codes
+are as above. Its sessions live in HARNESS_DIR/subagents, so the parent's --resume-latest never picks one, and it leaves
+the harnesses' skills dirs as the parent linked them. --models defaults to $COMPC_SOP_DIR/models.json, a worker's own, so
+--model is one of its keys and a new session's --effort is refused. In a lane run (COMPC_URL, COMPC_TOKEN) it first re-runs itself under compc secrets exec --model-providers, once
+(HARNESS_SUB_AGENT_SECRETS=1 marks it), for the provider keys the agent's own env lacks (claude removes its key from its tools').
+When compc fails there, its plain error and exit code are the run's, no element is posted and --timeout does not apply yet.
+With COMPC_URL and COMPC_TOKEN set (a lane run's env), it posts a subagent tool_call element to the lane run (input:
+harness, model, resume, message; output: the reply, or the error), and every element of its turn as with
+--upload-to-compc but with that call's tool_id as parent, a claude Task's included, so the UI nests them all right under it and none posts as the worker's
+reply. Its harness gets HARNESS_SUB_AGENT=1, under which --sub-agent is refused: sub-agents are one level deep.
+--resume-latest, --updates, --rejection-check, --rejection-context, --skills, --capability-skills and --upload-to-compc are refused with it.
+  git diff | harness run --sub-agent --model gpt-6-3-astra-high --lean --system-prompt 'Review the diff.' -
 --rejection-check FILE gates the run before its first turn. FILE is YAML, strictly parsed:
   question: Does the user ask for medical advice?  # required, the yes/no question about the conversation
   threshold: 0.2                                   # default 0.5, P(yes) above it rejects; above 0 and below 1
@@ -340,7 +369,12 @@ the harness binary, can drop it.
 				return errors.New("--cleanup requires --file")
 			}
 			var up *uploader
-			if upload {
+			if subAgent {
+				var err error
+				if up, err = setUpSubAgent(cmd, manager, *cfg, &models, request); err != nil {
+					return err
+				}
+			} else if upload {
 				var err error
 				if up, err = newUploader(*cfg); err != nil {
 					return err
@@ -445,8 +479,15 @@ the harness binary, can drop it.
 			} else if rejectionContext != "" {
 				return errors.New("--rejection-context requires --rejection-check")
 			}
+			if subAgent && up != nil {
+				up.startSubAgent(request)
+			}
+			started := time.Now()
 			session, err := manager.Run(ctx, request, hooks)
 			cause := context.Cause(ctx)
+			if subAgent && up != nil {
+				up.endSubAgent(session, cmp.Or(err, turnOutcome(session, cause)))
+			}
 			if rejected != nil && !rejected.Failed && up != nil && session.ID != "" {
 				up.rejected(rejected.Note)
 			}
@@ -464,7 +505,13 @@ the harness binary, can drop it.
 			if err != nil {
 				warnLine(cmd.ErrOrStderr(), "record_failed", err)
 			}
-			if printErr := printSession(cmd.OutOrStdout(), "  ")(session, nil); printErr != nil {
+			show := printSession(cmd.OutOrStdout(), "  ")
+			if subAgent {
+				show = func(s harness.Session, _ error) error {
+					return printSubAgent(cmd.OutOrStdout(), cmd.ErrOrStderr(), s, started)
+				}
+			}
+			if printErr := show(session, nil); printErr != nil {
 				return printErr
 			}
 			outcomeErr := turnOutcome(session, cause)
@@ -484,6 +531,7 @@ the harness binary, can drop it.
 	cmd.Flags().StringVar(&logTo, "log-to", "", "write the harness's raw stdout and stderr to this file as they arrive")
 	cmd.Flags().BoolVar(&upload, "upload-to-compc", false, "post a new session's start (new_session: tools and the system prompt after --template expansion, so a secret a {{sh:}} command prints lands in the trace), assistant messages, thinking and tool calls (started, then their result) to the lane run of COMPC_URL and COMPC_TOKEN as they arrive")
 	cmd.Flags().StringVar(&request.Resume, "resume", "", "ID of the session to run another turn of")
+	cmd.Flags().BoolVar(&subAgent, "sub-agent", false, "run as an agent's sub-agent: print only the final reply, keep sessions in HARNESS_DIR/subagents and upload under a subagent tool call (see above)")
 	cmd.Flags().BoolVar(&resumeLatest, "resume-latest", false, "resume the latest session if the --resume-* limits allow, else start a new one from this run's flags")
 	cmd.MarkFlagsMutuallyExclusive("resume", "resume-latest")
 	cmd.Flags().Int64Var(&request.ResumeMaxContext, "resume-max-context", 0, "with --resume-latest, start a new session when the latest one's context_tokens exceed this (0: no limit)")
@@ -509,22 +557,23 @@ the harness binary, can drop it.
 	cmd.Flags().StringVar(&mcpSecretsCommand, "mcp-secrets-command", "", "command prefixing a stdio MCP server whose secret keys the env lacks, followed by KEY,... -- COMMAND (new sessions)")
 	cmd.Flags().StringVar(&mcpServers, "mcp-servers", "", "shell command printing a JSON array of further MCP servers to run (new sessions)")
 	cmd.Flags().BoolVar(&request.Lean, "lean", false, "replace the harness's coding-agent prompt, tools and ambient context with --system-prompt, a shell and file reading")
-	cmd.Flags().Int64Var(&request.MaxTokens, "max-tokens", 0, "cap the model's output tokens per response: claude CLAUDE_CODE_MAX_OUTPUT_TOKENS, pi and opencode a custom provider's model limit; codex and built-in pi or opencode models warn (0: unset)")
-	cmd.Flags().BoolVar(&request.NoTools, "no-tools", false, "with --lean, give the model no tools and link no skills (new sessions without skills or MCP servers)")
-	cmd.Flags().StringVar(&request.Effort, "effort", "", "reasoning effort passed verbatim: claude --effort, codex model_reasoning_effort, pi --thinking, opencode --model M#EFFORT (default the harness's, on a resume the session's; with --models, the model's effort param)")
+	cmd.Flags().Int64Var(&request.MaxTokens, "max-tokens", 0, "cap the model's output tokens per response: claude CLAUDE_CODE_MAX_OUTPUT_TOKENS, pi, opencode and dsh a custom provider's model limit; codex, agy and built-in pi or opencode models warn (0: unset)")
+	cmd.Flags().BoolVar(&request.NoTools, "no-tools", false, "with --lean, give the model no tools (agy keeps manage_task) and link no skills (new sessions without skills or MCP servers)")
+	cmd.Flags().StringVar(&request.Effort, "effort", "", "reasoning effort passed verbatim: claude --effort, codex model_reasoning_effort, pi --thinking, opencode --model M#EFFORT, agy --effort, dsh its provider's reasoning level (default the harness's, on a resume the session's; with --models, the model's effort param)")
 	return cmd
 }
 
 func updatesHookCommand(manager *harness.Manager) *cobra.Command {
 	var id, kind, event string
 	cmd := &cobra.Command{
-		Use: "updates-hook --session ID --kind pi|opencode|claude|codex --event tool|stop", Args: cobra.NoArgs,
+		Use: "updates-hook --session ID --kind pi|opencode|dsh|claude|codex|agy --event tool|stop", Args: cobra.NoArgs,
 		Short: "Check a running session's --updates and print what its harness hands the model (run by harness hooks)",
-		Long: `Run the --updates CMD of the session's current run and print its output for the harness kind: pi and opencode the text,
-claude and codex {"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":OUT}}, or nothing. A tool event
-runs CMD only when --updates-interval has passed since the last check; a stop event always does. For claude and codex a
-tool event reads the hook input on stdin (unless it is a terminal) and skips a subagent's tool call (agent_id set), leaving
-updates for the main agent.`,
+		Long: `Run the --updates CMD of the session's current run and print its output for the harness kind: pi, opencode and dsh the text,
+claude and codex {"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":OUT}}, agy {"injectSteps":[{"userMessage":OUT}]}, or
+nothing. A tool event runs CMD only when --updates-interval has passed since the last check; a stop event always does. For
+claude, codex and agy a tool event reads the hook input on stdin (unless it is a terminal). It skips a subagent's event
+(agent_id set, or for agy a conversationId other than rootConversationId), leaving updates for the main agent. For agy it also
+skips a turn's first model call.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			input := cmd.InOrStdin()
 			// A terminal is a run by hand, not a hook: reading it would wait for EOF.
@@ -542,7 +591,7 @@ updates for the main agent.`,
 		},
 	}
 	cmd.Flags().StringVar(&id, "session", "", "harness session ID")
-	cmd.Flags().StringVar(&kind, "kind", "", "pi, opencode, claude or codex: the output format")
+	cmd.Flags().StringVar(&kind, "kind", "", "pi, opencode, dsh, claude, codex or agy: the output format")
 	cmd.Flags().StringVar(&event, "event", "tool", "tool (throttled) or stop")
 	return cmd
 }

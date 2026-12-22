@@ -21,7 +21,7 @@ import (
 type ModelConfig struct {
 	// Env is non-secret env each turn gets under the caller's.
 	Env map[string]string `json:"env,omitempty"`
-	// Provider is the OpenAI-compatible provider pi and opencode register each turn.
+	// Provider is the OpenAI-compatible provider pi, opencode and dsh register each turn.
 	Provider *modelproviders.CustomProvider `json:"provider,omitempty"`
 }
 

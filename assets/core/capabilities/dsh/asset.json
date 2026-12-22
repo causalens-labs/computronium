@@ -1,0 +1,1 @@
+{"name": "dsh", "description": "DeepSeek Harness (@deepseek-ai/dsh) for harness run --harness dsh, which runs openai-compatible models such as DeepSeek's", "version": "0.3.0-rc.4", "min_compc_version": "2026.12.17.1"}

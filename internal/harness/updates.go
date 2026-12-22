@@ -79,9 +79,9 @@ func (s Store) writeUpdates(id string, u *Updates) error {
 }
 
 // UpdatesHook is `harness updates-hook`: it checks the session's updates for event (tool or stop) and returns what the hook
-// prints for kind, a harness: the raw text for a hookSteer one, PostToolUse JSON for a hookPostToolUse one; empty when there
-// is nothing to deliver. input is the hook's stdin, read for a hookPostToolUse tool event: a subagent's tool call gets
-// nothing and leaves the updates pending for the main agent, as the hookSteer extensions skip one.
+// prints for kind, a harness: the raw text for a hookSteer one, PostToolUse JSON for a hookPostToolUse one, PreInvocation JSON
+// for a hookPreInvocation one; empty when there is nothing to deliver. input is the hook's stdin, read for a tool event of the
+// latter two: a subagent's gets nothing and leaves the updates pending for the main agent, as the hookSteer extensions skip one.
 func (m Manager) UpdatesHook(ctx context.Context, id, kind, event string, input io.Reader) (string, error) {
 	id, err := canonical(id)
 	if err != nil {
@@ -92,14 +92,18 @@ func (m Manager) UpdatesHook(ctx context.Context, id, kind, event string, input 
 		return "", fmt.Errorf("want --kind %s and --event tool or stop, not %q and %q", hookKinds(), kind, event)
 	}
 	hook := d.hook()
-	if event == "tool" && hook == hookPostToolUse && subagentHookInput(input) {
+	if event == "tool" && skipHookInput(hook, input) {
 		return "", nil
 	}
 	out, err := m.checkUpdates(ctx, id, event == "stop")
 	if err != nil || out == "" || hook == hookSteer || event == "stop" {
 		return out, err
 	}
-	data, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": "PostToolUse", "additionalContext": out}})
+	output := map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": "PostToolUse", "additionalContext": out}}
+	if hook == hookPreInvocation {
+		output = map[string]any{"injectSteps": []map[string]string{{"userMessage": out}}}
+	}
+	data, err := json.Marshal(output)
 	return string(data), wrap("encode hook output", err)
 }
 
@@ -114,13 +118,24 @@ func hookKinds() string {
 	return modelproviders.OrList(kinds)
 }
 
-// subagentHookInput reports whether a PostToolUse hook's input JSON is from a subagent's tool call, which claude marks with
-// agent_id. Unreadable input counts as the main agent's, so updates still arrive.
-func subagentHookInput(input io.Reader) bool {
-	var hook struct {
-		AgentID string `json:"agent_id"`
+// skipHookInput reports whether a tool event's input JSON gets no updates, which stay pending. claude's is skipped for a
+// subagent, marked with agent_id; unreadable input counts as the main agent's. agy's is skipped for a subagent, whose
+// conversation is not the root one, for a turn's first model call (invocationNum 0), and when unreadable.
+func skipHookInput(kind hookKind, input io.Reader) bool {
+	if input == nil || kind != hookPostToolUse && kind != hookPreInvocation {
+		return false
 	}
-	return input != nil && json.NewDecoder(input).Decode(&hook) == nil && hook.AgentID != ""
+	var hook struct {
+		AgentID            string `json:"agent_id"`
+		InvocationNum      int    `json:"invocationNum"`
+		ConversationID     string `json:"conversationId"`
+		RootConversationID string `json:"rootConversationId"`
+	}
+	err := json.NewDecoder(input).Decode(&hook)
+	if kind == hookPreInvocation {
+		return err != nil || hook.InvocationNum == 0 || hook.ConversationID != hook.RootConversationID
+	}
+	return err == nil && hook.AgentID != ""
 }
 
 // checkUpdates runs the session's updates Cmd, unless a tool check finds the last check within the interval, and returns its
@@ -218,7 +233,7 @@ func (m Manager) hookArgv(session Session) []string {
 	return []string{m.Self, "updates-hook", "--session", session.ID, "--kind", session.Harness, "--event", "tool"}
 }
 
-// hookCommand is hookArgv as a shell command, for a PostToolUse hook; only the path needs quoting.
+// hookCommand is hookArgv as a shell command, for a PostToolUse or PreInvocation hook; only the path needs quoting.
 func (m Manager) hookCommand(session Session) string {
 	argv := m.hookArgv(session)
 	return "'" + strings.ReplaceAll(argv[0], "'", `'\''`) + "' " + strings.Join(argv[1:], " ")

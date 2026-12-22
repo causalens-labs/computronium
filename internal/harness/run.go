@@ -54,7 +54,7 @@ type Request struct {
 	MaxTokens int64
 	// NoTools, with Lean, gives the model no tools at all and links no skills, for one-shot answers (harness run --no-tools).
 	NoTools bool
-	// ModelConfig is the env and provider (pi, opencode) of the --models model UseModels found for Model, which every turn gets.
+	// ModelConfig is the env and provider (pi, opencode, dsh) of the --models model UseModels found for Model, which every turn gets.
 	ModelConfig *ModelConfig
 	// Resume is the ID of the session to continue; its own harness, model, prompt, working directory, skills, MCP servers
 	// and leanness apply, and its effort unless Effort is set.
@@ -85,7 +85,7 @@ type Hooks struct {
 	// Events gets every item the harness produces, in order, as its output arrives: each tool call when it starts and again
 	// when its result arrives (without its input), then the turn's system messages, usage and error. It must not block.
 	Events func(Item)
-	// HarnessSessionID gets the harness's own conversation id (claude session, codex thread, pi or opencode session) when it becomes
+	// HarnessSessionID gets the harness's own conversation id (claude session, codex thread, pi, opencode or dsh session, agy conversation) when it becomes
 	// known, before the items that follow it: at the start of a resumed turn, else as the harness reports it. It must not block.
 	HarnessSessionID func(string)
 	// Raw gets the harness's raw stdout and stderr as they arrive; a write error stops further writes to it.
@@ -116,6 +116,8 @@ type Manager struct {
 	ClaudeDir string
 	// CodexDir holds Codex configuration and generated per-session prompt profiles.
 	CodexDir string
+	// AgyDir is agy's config directory, always ~/.gemini as agy reads no other, which holds each agy session's custom agent and its conversations.
+	AgyDir string
 	// SkillsDir is where skill names resolve.
 	SkillsDir string
 	// CapabilitiesDir holds the worker image's capabilities, each a dir with its capability.json.
@@ -236,16 +238,17 @@ func (m Manager) Run(ctx context.Context, request Request, hooks Hooks) (Session
 
 // begin validates a request and creates its locked session, which has no turn yet.
 func (m Manager) begin(request Request) (Session, func() error, error) {
-	if _, err := lookup(request.Harness); err != nil {
+	d, err := lookup(request.Harness)
+	if err != nil {
 		return Session{}, nil, err
 	}
 	if request.Model == "" {
 		return Session{}, nil, errors.New("model and message are required")
 	}
-	if info, err := os.Stat(request.Cwd); err != nil || !info.IsDir() {
+	if info, statErr := os.Stat(request.Cwd); statErr != nil || !info.IsDir() {
 		return Session{}, nil, fmt.Errorf("working directory %q is not a directory", request.Cwd)
 	}
-	if err := m.lookPath(request.Harness); err != nil {
+	if err = m.lookPath(request.Harness); err != nil {
 		return Session{}, nil, err
 	}
 	skills, err := m.resolveSkills(request.Skills)
@@ -253,7 +256,7 @@ func (m Manager) begin(request Request) (Session, func() error, error) {
 		return Session{}, nil, err
 	}
 	if request.CapabilitySkills {
-		skills = m.addCapabilitySkills(skills)
+		skills = m.addCapabilitySkills(d, skills)
 	}
 	servers, err := m.mcpServers(request)
 	if err != nil {
@@ -267,7 +270,7 @@ func (m Manager) begin(request Request) (Session, func() error, error) {
 		return Session{}, nil, err
 	}
 	// A resumed conversation keeps the skills it started with: resume relinks session.Skills.
-	links, err := m.skillLinks(id.String(), skills)
+	links, err := m.skillLinks(d, id.String(), skills)
 	if err == nil {
 		err = m.Store.writeModel(id.String(), request.ModelConfig)
 	}
@@ -391,7 +394,7 @@ func (m Manager) runTurn(ctx context.Context, session Session, message string, h
 	if hooks.Raw != nil {
 		raw = &sharedWriter{mu: sync.Mutex{}, w: hooks.Raw, err: nil}
 	}
-	exitCode, stderr, runErr := m.runHarness(ctx, session.Turns[index], session.Cwd, d.command(m, session), under, over, parser, raw)
+	exitCode, stderr, runErr := m.runHarness(ctx, session.Turns[index], session.Cwd, d.stdin(message), d.command(m, session), under, over, parser, raw)
 	parser.flush()
 	p := parser.p
 	t := apply(session.Turns[index], p)
@@ -489,7 +492,7 @@ func apply(turn Turn, p parsed) Turn {
 
 // runHarness runs argv with env under this process's env and override over it, its stdout parsed as it arrives,
 // returning its exit code, the tail of its stderr and how it ended.
-func (m Manager) runHarness(ctx context.Context, turn Turn, cwd string, argv, env, override []string, parser *lineParser, raw *sharedWriter) (*int, string, error) {
+func (m Manager) runHarness(ctx context.Context, turn Turn, cwd, stdin string, argv, env, override []string, parser *lineParser, raw *sharedWriter) (*int, string, error) {
 	// Not tied to ctx: a cancel stops the harness through its escalating signals, not an immediate kill.
 	cmd := exec.CommandContext(context.Background(), argv[0], argv[1:]...) //nolint:contextcheck,gosec // argv is the harness command built by command; see above.
 	var activity atomic.Int64
@@ -501,7 +504,7 @@ func (m Manager) runHarness(ctx context.Context, turn Turn, cwd string, argv, en
 		stdout, stderr = io.MultiWriter(parser, raw), io.MultiWriter(tail, raw)
 	}
 	cmd.Dir, cmd.Stdout, cmd.Stderr = cwd, &activityWriter{w: stdout, activity: &activity}, &activityWriter{w: stderr, activity: &activity}
-	cmd.Stdin = strings.NewReader(turn.Items[0].Text)
+	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Env = append(append(slices.Clone(env), os.Environ()...), override...)
 	// Its own process group, so a terminal's interrupt reaches it only through the stop sequence.
 	cmd.SysProcAttr = new(syscall.SysProcAttr)

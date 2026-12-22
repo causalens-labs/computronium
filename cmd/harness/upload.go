@@ -35,12 +35,14 @@ type uploader struct {
 	started map[string]startedCall
 	// harnessSessionID is the harness's conversation id, once known; only event and sessionID touch it.
 	harnessSessionID string
-	wake             chan struct{}
-	ended            chan struct{} // closed by wait
-	done             chan struct{}
-	stop             context.CancelFunc
-	mu               sync.Mutex
-	queue            []queued
+	// parent, for a sub-agent's run, is the tool_id of its subagent call, which every other element nests under.
+	parent string
+	wake   chan struct{}
+	ended  chan struct{} // closed by wait
+	done   chan struct{}
+	stop   context.CancelFunc
+	mu     sync.Mutex
+	queue  []queued
 	// Only loop writes these; wait reads them after done.
 	dropped int
 	lastErr error
@@ -75,7 +77,7 @@ func newUploader(cfg config) (*uploader, error) {
 	}
 	client := webclient.New(webclient.WithTimeout(30 * time.Second))
 	return &uploader{
-		client: compcclient.New(client, client, cfg.CompcURL, cfg.CompcToken), started: map[string]startedCall{}, harnessSessionID: "",
+		client: compcclient.New(client, client, cfg.CompcURL, cfg.CompcToken), started: map[string]startedCall{}, harnessSessionID: "", parent: "",
 		wake: make(chan struct{}, 1), ended: make(chan struct{}), done: make(chan struct{}), stop: nil, mu: sync.Mutex{}, queue: nil,
 		dropped: 0, lastErr: nil,
 	}, nil
@@ -113,8 +115,12 @@ func (u *uploader) event(item harness.Item) {
 	u.push(queued{key: key, item: item, harnessSessionID: u.harnessSessionID, end: end, start: nil, rejected: nil})
 }
 
-// newSession is harness.Hooks.NewSession: it queues a new_session element ahead of the conversation's first items.
+// newSession is harness.Hooks.NewSession: it queues a new_session element ahead of the conversation's first items, unless the
+// run is a sub-agent's, whose subagent call holds its harness and model instead.
 func (u *uploader) newSession(start harness.SessionStart) {
+	if u.parent != "" {
+		return
+	}
 	var none harness.Item
 	u.push(queued{key: uuid.Must(uuid.NewV7()).String(), item: none, harnessSessionID: u.harnessSessionID, end: false, start: &start, rejected: nil})
 }
@@ -298,6 +304,10 @@ func (u *uploader) post(ctx context.Context, q queued) error {
 	}
 	if e.Tool != nil && e.Tool.ID != "" {
 		element["tool_id"] = e.Tool.ID
+	}
+	// The thread nests one level deep, so a sub-agent's own subagents' items hang under its call too.
+	if u.parent != "" && (e.Tool == nil || e.Tool.ID != u.parent) {
+		e.Parent = u.parent
 	}
 	if e.Parent != "" {
 		element["parent"] = e.Parent

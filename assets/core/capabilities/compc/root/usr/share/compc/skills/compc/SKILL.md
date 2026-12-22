@@ -36,6 +36,7 @@ read the one page the task needs:
 | Change yourself beyond the commands below: prompts, `sop.env`, `worker.yaml`, approval, personas, a skill you learn | [self_edit.md](self_edit.md) |
 | A service needing credentials (GitHub, a mailbox, Linear); a missing secret key; secrets | [integrations.md](integrations.md) |
 | A model's key, endpoint or gateway; a model failing to authenticate; model providers | [models.md](models.md) |
+| Ask another model (codex, pi, claude) from your run: which models you have, `harness run --sub-agent` | [subagents.md](subagents.md) |
 | A `<connector>` event in your thread; subscribing workers to webhooks and Forgejo hooks | [connectors.md](connectors.md) |
 | An MCP server failing with "a developer must reconnect it"; OAuth MCP connections | [mcp_connections.md](mcp_connections.md) |
 | Ask a developer yes or no before a risky step, like a release; escalation profiles | [approvals.md](approvals.md) |

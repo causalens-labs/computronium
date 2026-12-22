@@ -41,10 +41,10 @@ type config struct {
 	AgentBin          string        `env:"SANDBOX_AGENT_BIN"                           help:"sandbox_agent binary built for the guest (statically linked), installed into every image (smolvm and mock launchers)"`
 	ImageCache        string        `env:"SANDBOX_IMAGE_CACHE"                         help:"Mock launcher: dir keeping base image layers by digest and each image's manifest for 7 days, so builds within a week do not contact the registry; afterwards a build fetches a fresh manifest (the old one if the registry is unreachable) and files unused for 7 days are deleted. Empty downloads every build"`
 	MachinePrefix     string        `env:"SANDBOX_MACHINE_PREFIX"                      envDefault:"sbx-" help:"Prefix of the smolvm machines the service owns; it deletes all of them at startup"`
-	ExtractionsDir    string        `env:"SANDBOX_SMOLVM_EXTRACTIONS_DIR"              help:"Where smolvm extracts packs (default ~/.cache/smolvm/vms/_shared)"`
 	LogLimitBytes     int64         `env:"SANDBOX_LOG_LIMIT_BYTES"                     envDefault:"16777216" help:"Cap of each command phase's stdout and stderr: past it, the first and last halves are kept"`
 	Retention         time.Duration `env:"SANDBOX_RETENTION"                           envDefault:"168h" help:"How long an ended command's record and logs are kept"`
 	BootMargin        time.Duration `env:"SANDBOX_BOOT_MARGIN"                         envDefault:"5m" help:"Added to a command's phase timeouts for its deadline, past which its VM is deleted"`
+	ShutdownGrace     time.Duration `env:"SANDBOX_SHUTDOWN_GRACE"                      envDefault:"3m" help:"On SIGTERM or SIGINT, how long running commands get to end after their cancel, teardown included, before the stop deletes their VMs; nothing new starts meanwhile. A service manager's stop timeout must exceed it"`
 }
 
 func main() {
@@ -61,6 +61,7 @@ func main() {
 			"SANDBOX_LAUNCHER picks smolvm, mock or process.\n" +
 			"An admin can open a terminal in a running command's command phase over a websocket (connect-command in --openapi).\n" +
 			"Admin tokens are the only credential.\n" +
+			"A stop (SIGTERM, SIGINT) cancels running commands and waits for their teardown up to SANDBOX_SHUTDOWN_GRACE.\n" +
 			"A restart marks unfinished commands lost and builds failed, and deletes its VMs.\n\n" + envconfig.Help[config]() + `
 
 OpenTelemetry:
@@ -111,7 +112,7 @@ func newLauncher(ctx context.Context, cfg config, logger *slog.Logger) (sandboxa
 	case "smolvm":
 		return sandboxapi.NewSmolvmLauncher(sandboxapi.SmolvmConfig{
 			Bin: cfg.SmolvmBin, AgentBin: cfg.AgentBin, PacksDir: filepath.Join(cfg.DataDir, "packs"),
-			Prefix: cfg.MachinePrefix, NetBackend: cfg.NetBackend, ExtractionsDir: cfg.ExtractionsDir, Logger: logger,
+			Prefix: cfg.MachinePrefix, NetBackend: cfg.NetBackend, Logger: logger,
 		})
 	case "mock":
 		logger.Warn("SANDBOX_LAUNCHER=mock: builds and commands run in jails as root on this host, no security boundary; tests only")
@@ -156,7 +157,11 @@ func run(ctx context.Context, logger *slog.Logger) (err error) {
 	if err = sandboxapi.Bootstrap(ctx, db, cfg.AdminToken); err != nil {
 		return err
 	}
-	svc, err := sandboxapi.Start(ctx, sandboxapi.Config{
+	// A stop drains commands first, with the API still up, then ends svcCtx: requests drain and the queue stops; builds
+	// and commands end before the db closes.
+	svcCtx, stopSvc := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopSvc()
+	svc, err := sandboxapi.Start(svcCtx, sandboxapi.Config{
 		DB: db, Launcher: launcher, Logger: logger, DataDir: cfg.DataDir,
 		Capacity:      sandboxapi.Capacity{CPU: cfg.CapacityCPU, MemoryBytes: cfg.CapacityMemoryMiB << 20, DiskBytes: cfg.CapacityDiskGiB << 30},
 		LogLimitBytes: cfg.LogLimitBytes, BootMargin: cfg.BootMargin, Retention: cfg.Retention,
@@ -164,8 +169,19 @@ func run(ctx context.Context, logger *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
-	// Run drains requests once ctx ends, which also stops the queue; builds and commands end before the db closes.
-	err = webserver.Run(ctx, cfg.ListenAddr, svc.Handler(), logger, webserver.Check{Name: "database", Probe: db.PingContext})
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-svcCtx.Done():
+			return
+		}
+		dctx, cancel := context.WithTimeout(svcCtx, cfg.ShutdownGrace)
+		defer cancel()
+		svc.Drain(dctx)
+		stopSvc()
+	}()
+	err = webserver.Run(svcCtx, cfg.ListenAddr, svc.Handler(), logger, webserver.Check{Name: "database", Probe: db.PingContext})
+	stopSvc()
 	svc.Wait()
 	return err
 }

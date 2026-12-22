@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-// CustomProviderName is the name pi and opencode register an openai-compatible provider under, its models' --model prefix.
+// CustomProviderName is the name pi, opencode and dsh register an openai-compatible provider under, its models' --model prefix.
 const CustomProviderName = "custom"
 
 // Invocation is what a harness call needs to run a Model. It holds no secret: the harness reads its credential from the run's
@@ -17,11 +17,11 @@ type Invocation struct {
 	Effort string
 	// Env is non-secret env for the harness process.
 	Env map[string]string
-	// Provider is the OpenAI-compatible provider pi and opencode register for the session, nil for a built-in one.
+	// Provider is the OpenAI-compatible provider pi, opencode and dsh register for the session, nil for a built-in one.
 	Provider *CustomProvider
 }
 
-// CustomProvider is the OpenAI-compatible provider harness registers per session for pi and opencode and keeps in the session
+// CustomProvider is the OpenAI-compatible provider harness registers per session for pi, opencode and dsh and keeps in the session
 // dir: APIKey is a $NAME env reference, never a value.
 type CustomProvider struct {
 	Name    string `json:"name"`

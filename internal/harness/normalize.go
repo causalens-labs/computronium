@@ -27,6 +27,12 @@ type parsed struct {
 	err       *Error
 	// init is the harness's init event (driver.reportsInit): the model's tools and the harness's version.
 	init *harnessInit
+	// partial is agy's response text per step until the step ends.
+	partial map[int]string
+	// tasks are claude's running tasks by id.
+	tasks map[string]*claudeTask
+	// uncut are dsh's whole events whose cut ones have yet to come.
+	uncut []dshEvent
 }
 
 type harnessInit struct {
@@ -85,7 +91,7 @@ type lineParser struct {
 // newLineParser parses the output of d's harness.
 func newLineParser(d driver, sink func(Item)) *lineParser {
 	lp := &lineParser{
-		parse: d.parse, p: parsed{items: []Item{}, result: "", usage: nil, harnessSessionID: "", completed: false, err: nil, context: 0, contextRelative: false, init: nil},
+		parse: d.parse, p: parsed{items: []Item{}, result: "", usage: nil, harnessSessionID: "", completed: false, err: nil, context: 0, contextRelative: false, init: nil, partial: nil, tasks: nil, uncut: nil},
 		t: tools{p: nil, index: map[string]int{}}, now: time.Now, sink: sink, partial: nil, skip: false, emitted: 0, open: nil,
 		onSessionID: nil, reportedID: "", onInit: nil,
 	}
@@ -123,12 +129,14 @@ func (lp *lineParser) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// flush parses output the harness left without a trailing newline.
+// flush ends the output: it parses a last line without a newline and closes the calls of tasks still in the background.
 func (lp *lineParser) flush() {
 	if !lp.skip {
 		lp.feed(bytes.TrimSpace(lp.partial))
 	}
 	lp.partial = nil
+	lp.p.endTasks(lp.now().UTC(), lp.t)
+	lp.emit()
 }
 
 // feed normalizes one line; a line the parsers cannot take is dropped so it never fails the turn.

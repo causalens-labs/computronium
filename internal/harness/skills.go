@@ -106,11 +106,11 @@ func (m Manager) manifests() iter.Seq2[string, capabilityManifest] {
 }
 
 // addCapabilitySkills appends the skills each CapabilitiesDir/*/capability.json declares, in dir name order; an unreadable
-// manifest, a path that is not an absolute skill dir, or a slug already taken only warns.
-func (m Manager) addCapabilitySkills(skills []skill) []skill {
+// manifest, a path that is not an absolute skill dir, or a name d already links another skill under only warns.
+func (m Manager) addCapabilitySkills(d driver, skills []skill) []skill {
 	taken := map[string]bool{}
 	for _, s := range skills {
-		taken[s.slug] = true
+		taken[d.skillName(s.slug)] = true
 	}
 	for path, manifest := range m.manifests() {
 		for _, ms := range manifest.Skills {
@@ -118,26 +118,26 @@ func (m Manager) addCapabilitySkills(skills []skill) []skill {
 			switch {
 			case !filepath.IsAbs(ms.Path):
 				err = fmt.Errorf("skill path %q is not absolute", ms.Path)
-			case err == nil && taken[s.slug]:
-				err = fmt.Errorf("another skill has the slug %q", s.slug)
+			case err == nil && taken[d.skillName(s.slug)]:
+				err = fmt.Errorf("another skill has the name %q", d.skillName(s.slug))
 			}
 			if err != nil {
 				m.Logger.Warn("skipping capability skill", "manifest", path, "error", err.Error())
 				continue
 			}
-			taken[s.slug] = true
+			taken[d.skillName(s.slug)] = true
 			skills = append(skills, s)
 		}
 	}
 	return skills
 }
 
-// skillLinks maps the name each skill is linked under to the dir linked: the skill's own, or for a name over
-// maxName a view in the session dir whose SKILL.md carries the shortened name.
-func (m Manager) skillLinks(id string, skills []skill) (map[string]string, error) {
+// skillLinks maps the name each skill is linked under to the dir linked: the skill's own, or for a name d changes
+// a view in the session dir whose SKILL.md carries the changed name.
+func (m Manager) skillLinks(d driver, id string, skills []skill) (map[string]string, error) {
 	links := map[string]string{}
 	for _, s := range skills {
-		name, dir := shortName(s.slug), s.dir
+		name, dir := d.skillName(s.slug), s.dir
 		if name != s.slug {
 			dir = filepath.Join(m.Store.sessionDir(id), "skills", name)
 			if err := writeSkillView(s.dir, dir, name); err != nil {
@@ -161,7 +161,7 @@ func shortName(name string) string {
 	return name[:maxName-9] + "_" + hex.EncodeToString(sum[:4])
 }
 
-// relinkSkills links the session's skills into its harness's skills dir again, rewriting the views of long-named skills so
+// relinkSkills links the session's skills into its harness's skills dir again, rewriting the views of renamed skills so
 // a skill changed on disk shows. A skill that cannot be read only warns and is skipped; a view that cannot be rewritten
 // warns and is linked as it was.
 func (m Manager) relinkSkills(session Session) error {
@@ -172,7 +172,7 @@ func (m Manager) relinkSkills(session Session) error {
 			m.Logger.Warn("skipping unreadable skill", "dir", dir, "error", err.Error())
 			continue
 		}
-		name, target := shortName(s.slug), dir
+		name, target := session.driver().skillName(s.slug), dir
 		if name != s.slug {
 			target = filepath.Join(m.Store.sessionDir(session.ID), "skills", name)
 			if err = writeSkillView(dir, target, name); err != nil {
@@ -262,7 +262,7 @@ func skillNames(session Session) []string {
 	var names []string
 	for _, dir := range session.Skills {
 		if s, err := readSkill(dir); err == nil {
-			names = append(names, shortName(s.slug))
+			names = append(names, session.driver().skillName(s.slug))
 		}
 	}
 	return names

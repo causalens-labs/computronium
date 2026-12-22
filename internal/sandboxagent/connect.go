@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+
+	"github.com/causalens-labs/computronium/internal/proctree"
 )
 
 // Connect kinds: the caller picks one and the agent maps it to a fixed action, never to caller argv.
@@ -126,12 +128,12 @@ func commandEnv(pid int) ([]string, string, error) {
 }
 
 // commandUser is the command process's effective uid and gid and its supplementary groups.
-func commandUser(pid int) (*syscall.Credential, error) {
+func commandUser(pid int) (*credential, error) {
 	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status") // #nosec G304 -- a proc file.
 	if err != nil {
 		return nil, fmt.Errorf("read command status: %w", err)
 	}
-	cred := &syscall.Credential{Uid: 0, Gid: 0, Groups: []uint32{}, NoSetGroups: false}
+	cred := &credential{Uid: 0, Gid: 0, Groups: []uint32{}, NoSetGroups: false}
 	found := 0
 	for line := range strings.Lines(string(data)) {
 		key, value, _ := strings.Cut(line, ":")
@@ -184,7 +186,7 @@ func loginShell(uid uint32) string {
 }
 
 // startShell starts cred's shell as cred on a new PTY, in a session cgroup under cfg.CgroupDir when it can make one.
-func startShell(cfg Config, cred *syscall.Credential, env []string, cwd string) (*exec.Cmd, *os.File, *cgroup, error) {
+func startShell(cfg Config, cred *credential, env []string, cwd string) (*exec.Cmd, *os.File, *cgroup, error) {
 	shell := loginShell(cred.Uid)
 	if cred.Uid == uint32(os.Getuid()) { // #nosec G115 -- uids fit in uint32.
 		// The agent's own user (process launcher, tests): nothing to switch.
@@ -207,9 +209,9 @@ func startShell(cfg Config, cred *syscall.Credential, env []string, cwd string) 
 		}
 		cmd := exec.Command(shell) //nolint:noctx // killed with its session, not by a context.
 		cmd.Env, cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = env, cwd, tty, tty, tty
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Credential: cred} //nolint:exhaustruct_v5 // only session, tty and user matter.
+		cmd.SysProcAttr = sessionAttr(cred)
 		cg.attach(cmd.SysProcAttr)
-		if openErr = cmd.Start(); openErr != nil {
+		if openErr = proctree.Start(cmd); openErr != nil {
 			return nil, nil, errors.Join(openErr, ptmx.Close())
 		}
 		return cmd, ptmx, nil
@@ -277,7 +279,7 @@ func terminal(ctx context.Context, cfg Config, in io.Reader, out io.Writer) erro
 	code, shellExited := watch(ctx, cfg, pid, exited, inputDone, beat, &stalled)
 	cg.kill()
 	// Without a cgroup only the shell's process group dies: setsid, nohup and a job-control shell's jobs can escape.
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) //nolint:errcheck // a group already gone is fine.
+	signalGroup(cmd.Process.Pid, syscall.SIGKILL)
 	if !shellExited {
 		code = <-exited
 	}

@@ -30,6 +30,7 @@ compc platform config set-blob-store --node store --group compc-blobs   # pushes
 compc capabilities push --platform --force ~/computronium/app/capabilities/compc  # the release's compc skill
 compc platform updates import                                           # capabilities and templates from agora
 compc platform config get                                               # worker defaults, loaded from COMPC_RUNTIME_DIR
+compc platform config notifier set-smtp --host H --from ADDR --username U --password-stdin < pass  # inbox email
 ```
 
 - Worker defaults name capabilities by ref and resolve at worker create, so they may load before the push.

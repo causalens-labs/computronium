@@ -20,6 +20,9 @@ type Sandbox struct {
 	State          string     `json:"state" enum:"busy,standby,stopping,stopped,removing" doc:"busy: a command runs in it. standby: idle and running. stopping: being stopped to make room for queued work, because its escalation ended or on request. stopped: idle with only its disk kept, booted again by its key's next command. removing: being deleted"`
 	Resources      Resources  `json:"resources" doc:"Its VM's size; stopped, it holds only its disk of the capacity"`
 	CreatedAt      time.Time  `json:"created_at"`
+	BootedAt       time.Time  `json:"booted_at" doc:"When its VM last booted: created, or booted again from its disk after a stop"`
+	Runs           int64      `json:"runs" doc:"How many commands its VM took"`
+	RunsSinceBoot  int64      `json:"runs_since_boot" doc:"How many commands its VM took since booted_at"`
 	LastUsed       time.Time  `json:"last_used" doc:"When a command last took or left it; the least recently used idle VMs are stopped or removed first to make room"`
 	ExpiresAt      *time.Time `json:"expires_at,omitempty" doc:"When an idle one is removed; unset while busy"`
 	EscalatedUntil *time.Time `json:"escalated_until,omitempty" doc:"When the escalation it is bound to ends, stopping it if idle; unset without one"`
@@ -29,7 +32,7 @@ func sandboxView(sb gen.Sandbox) Sandbox {
 	return Sandbox{
 		ID: sb.ID, Key: sb.Key, ImageID: sb.ImageID, Build: sb.Build, State: sb.State,
 		Resources: resources(Capacity{CPU: sb.Cpu, MemoryBytes: sb.MemoryBytes, DiskBytes: sb.DiskBytes}),
-		CreatedAt: parseTime(sb.CreatedAt), LastUsed: parseTime(sb.LastUsed), ExpiresAt: parseNullTime(sb.ExpiresAt),
+		CreatedAt: parseTime(sb.CreatedAt), BootedAt: parseTime(sb.BootedAt), Runs: sb.Runs, RunsSinceBoot: sb.RunsSinceBoot, LastUsed: parseTime(sb.LastUsed), ExpiresAt: parseNullTime(sb.ExpiresAt),
 		EscalatedUntil: parseNullTime(sb.EscalatedUntil),
 	}
 }

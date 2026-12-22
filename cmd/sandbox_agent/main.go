@@ -34,7 +34,8 @@ Host contract:
   1. delete the cancel file, pid file and log dir an earlier job may have left, then copy the job JSON
      (sandboxagent.Job, root-only: it holds secrets) to the job path
   2. exec "sandbox-agent run", which deletes the job file on read, runs setup (root), command (worker) and
-     teardown (root), and prints the final status JSON (sandboxagent.Status) on stdout
+     teardown (root), and prints the final status JSON (sandboxagent.Status) on stdout; a setup or teardown part
+     runs as the worker with "$SANDBOX_AGENT" as-worker -- CMD
   3. to cancel, exec "sandbox-agent cancel" while run is going; teardown still runs
   4. logs are <log dir>/<phase>.<stdout|stderr>, created empty for every phase when run starts
   5. to reach the running command phase, exec "sandbox-agent connect --kind terminal" as root and speak frames on
@@ -51,6 +52,9 @@ passes "run --services" instead.`
 
 func main() {
 	if err := newRoot().Execute(); err != nil {
+		if code := exitCodeError(0); errors.As(err, &code) {
+			os.Exit(int(code))
+		}
 		if _, printErr := fmt.Fprintln(os.Stderr, "sandbox-agent:", err); printErr != nil {
 			os.Exit(2)
 		}
@@ -74,7 +78,7 @@ func newRoot() *cobra.Command {
 	}
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.SetVersionTemplate("{{.Version}}\n")
-	root.AddCommand(newRun(), newCancel(), newLog(), newUnpack(), newConnect(), newServices())
+	root.AddCommand(newRun(), newAsWorker(), newCancel(), newLog(), newUnpack(), newConnect(), newServices())
 	return root
 }
 
@@ -98,6 +102,9 @@ func newRun() *cobra.Command {
 		Long: "Run the job at --job, deleting the file once read. SIGTERM, SIGINT or the cancel file cancel it:\n" +
 			"the running setup or command gets TERM, then KILL after the job's kill grace, and teardown still runs.\n" +
 			"Every phase's env is its base env, then the exports of the valid specs in --services-dir, then the job's env.\n" +
+			"With a --worker-user, setup and teardown also get $SANDBOX_AGENT, this binary, to run a part as the worker with\n" +
+			"\"$SANDBOX_AGENT\" as-worker -- CMD. Teardown also gets SANDBOX_COMMAND_STATE, the command's result state, and\n" +
+			"SANDBOX_COMMAND_EXIT_CODE when it has one.\n" +
 			"Exits 0 whenever a status is printed, whatever the phases did; non-zero means no job ran.",
 		Example: "  sandbox-agent run\n  sandbox-agent run --job ./job.json --log-dir ./logs --worker-user ''",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -130,7 +137,7 @@ func connectFlags(cmd *cobra.Command, cfg *sandboxagent.Config) {
 
 func newConnect() *cobra.Command {
 	// Sessions take the command's user; a set WorkerUser makes connect refuse one running as root.
-	cfg := sandboxagent.Config{LogDir: "", WorkerUser: sandboxagent.DefaultWorkerUser, CommandPIDPath: "", CgroupDir: "", ServicesDir: sandboxagent.DefaultServicesDir}
+	cfg := sandboxagent.Config{LogDir: "", WorkerUser: sandboxagent.DefaultWorkerUser, CommandPIDPath: "", CgroupDir: "", ServicesDir: sandboxagent.DefaultServicesDir, AgentPath: ""}
 	var kind string
 	cmd := &cobra.Command{
 		Use: "connect", Short: "Serve a session in the running command phase over framed stdin and stdout", Args: cobra.NoArgs,
@@ -191,6 +198,11 @@ func run(cmd *cobra.Command, p paths, jobPath string, cfg sandboxagent.Config) (
 	if err != nil {
 		return err
 	}
+	if cfg.WorkerUser != "" {
+		if cfg.AgentPath, err = os.Executable(); err != nil {
+			return fmt.Errorf("find the agent's own binary: %w", err)
+		}
+	}
 	status := sandboxagent.Run(context.Background(), cfg, job, cancel)
 	out, err := json.Marshal(status)
 	if err != nil {
@@ -218,6 +230,124 @@ func readJob(path string) (sandboxagent.Job, error) {
 		return job, fmt.Errorf("parse job: %w", err)
 	}
 	return job, nil
+}
+
+// asWorkerGrace is how long as-worker's CMD has between SIGTERM and SIGKILL once past --timeout.
+const asWorkerGrace = 10 * time.Second
+
+// exitTimedOut is as-worker's exit code when CMD ran past --timeout, as timeout(1)'s.
+const exitTimedOut = 124
+
+func newAsWorker() *cobra.Command {
+	var who string
+	var timeout time.Duration
+	cmd := &cobra.Command{
+		Use: "as-worker -- CMD [ARG...]", Short: "Run CMD as the worker user, in the caller's process group: a part of a root setup or teardown",
+		Long: "Run CMD as --user, with that user's HOME, USER and LOGNAME over the current env, in its home and in the caller's\n" +
+			"process group, so a stop of the phase reaches it, and exit with its code. Empty --user runs CMD as the current user.\n" +
+			"SIGTERM and SIGINT reach CMD through the group; this process outlives them to report CMD's exit. Past --timeout\n" +
+			"CMD and every process it started get SIGTERM, then SIGKILL 10s later, and this exits 124 once they are gone (or\n" +
+			"10s after the SIGKILL), so the rest of the phase's step still runs.",
+		Example: `  sh -c 'compc lanes mount && "$SANDBOX_AGENT" as-worker --timeout 30m -- compc sop exec --setup'`,
+		Args:    cobra.MinimumNArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			env := map[string]string{}
+			for _, kv := range os.Environ() {
+				if k, v, ok := strings.Cut(kv, "="); ok {
+					env[k] = v
+				}
+			}
+			child, err := sandboxagent.WorkerCommand(who, args, env)
+			if err != nil {
+				return err
+			}
+			child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+			if timeout > 0 {
+				adoptOrphans() // so a timeout reaches what CMD started, too
+			}
+			// Caught, not ignored, so CMD gets the default handlers back; the group's signal reaches it directly.
+			signals := make(chan os.Signal, 1)
+			signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
+			defer signal.Stop(signals)
+			if err = child.Start(); err != nil {
+				return fmt.Errorf("start %s: %w", args[0], err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- child.Wait() }()
+			if timedOut := waitOrStop(child.Process, done, timeout); timedOut {
+				_, _ = fmt.Fprintf(os.Stderr, "sandbox-agent: %s ran past %s: stopped\n", args[0], timeout) //nolint:errcheck // stderr is all it has.
+				return exitCodeError(exitTimedOut)
+			}
+			if !child.ProcessState.Success() {
+				return exitCodeError(exitCode(child.ProcessState))
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&who, "user", sandboxagent.DefaultWorkerUser, "User CMD runs as; empty: the current user")
+	cmd.Flags().DurationVar(&timeout, "timeout", 0, "Stop CMD past this long; 0: never")
+	return cmd
+}
+
+// waitOrStop waits for done, stopping p (TERM, then KILL after asWorkerGrace) past timeout (0: never); it reports
+// whether it stopped p.
+func waitOrStop(p *os.Process, done <-chan error, timeout time.Duration) bool {
+	if timeout <= 0 {
+		<-done
+		return false
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return false
+	case <-timer.C:
+	}
+	stopTree(p, syscall.SIGTERM)
+	// CMD and what it started, such as teardown.sh's compc cache save, get asWorkerGrace, then SIGKILL, and as long
+	// again to go before this returns: the caller unmounts what they write to.
+	kill := time.NewTimer(asWorkerGrace)
+	defer kill.Stop()
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
+	var giveUp <-chan time.Time
+	probe := syscall.Signal(0)
+	for exited := false; ; {
+		select {
+		case <-done:
+			exited, done = true, nil
+		case <-kill.C:
+			stopTree(p, syscall.SIGKILL)
+			probe, giveUp = syscall.SIGKILL, time.After(asWorkerGrace) // each poll then kills what forked since
+		case <-giveUp:
+			if exited {
+				return true
+			}
+		case <-poll.C:
+		}
+		if exited && !signalTree(p.Pid, probe) {
+			return true
+		}
+	}
+}
+
+// stopTree sends sig to p and every other descendant of this process: in as-worker, what p started.
+func stopTree(p *os.Process, sig syscall.Signal) {
+	_ = p.Signal(sig) //nolint:errcheck // an exited p needs no signal.
+	signalTree(p.Pid, sig)
+}
+
+// exitCodeError makes the agent exit with its code, printing nothing: as-worker's CMD's exit.
+type exitCodeError int
+
+func (e exitCodeError) Error() string { return "exit status " + strconv.Itoa(int(e)) }
+
+// exitCode is how a process exited, 128 plus the signal for one killed by a signal.
+func exitCode(state *os.ProcessState) int {
+	if ws, ok := state.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return 128 + int(ws.Signal())
+	}
+	return state.ExitCode()
 }
 
 func newCancel() *cobra.Command {

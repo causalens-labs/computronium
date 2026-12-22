@@ -24,6 +24,7 @@ const (
 )
 
 // lruGrace keeps files used this recently from lru eviction; it exceeds touchEvery so a file read within the last touchEvery is never cut.
+// A mount's local cache hits never reach the node, so lru can still evict a file a mount keeps reading.
 const lruGrace = 2 * touchEvery
 
 // Group eviction starts above evictHigh percent of max_bytes and stops at evictLow percent.

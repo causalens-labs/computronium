@@ -34,8 +34,9 @@ background processes, `/run` and `/tmp` do not.
 ## setup.sh
 
 Put the setup each run needs in `setup.sh` instead of redoing it by hand. It runs again in a kept VM that was stopped
-and booted, so its steps must tolerate their own leftovers. `run.sh` runs it with `compc sop setup` before harness
-([sop.md](sop.md#the-run-script)), and `<vm>` shows each step's outcome. Cache slow steps with `compc cache with`
+and booted, so its steps must tolerate their own leftovers. The run's setup step runs it with `compc sop setup`, as the worker, before `run.sh`
+([sop.md](sop.md#the-runs-three-steps)), and `<vm>` shows each step's outcome. What it starts in the background is
+stopped when the setup step ends: declare a long-running process as a [service](#services). Cache slow steps with `compc cache with`
 ([Caches](#caches)).
 
 ```

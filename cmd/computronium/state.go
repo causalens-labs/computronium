@@ -14,7 +14,7 @@ import (
 	"strings"
 )
 
-// Keys of secrets.env; it also records setup progress, so a rerun knows what is done.
+// Keys of secrets.env; it also records setup progress, so a rerun knows what is done, and the version that last started.
 //
 //nolint:gosec // names of secrets, not secrets.
 const (
@@ -28,6 +28,7 @@ const (
 	keyCompcToken   = "COMPC_TOKEN"
 	keyListen       = "COMPC_LISTEN_HOST"
 	keySetupDone    = "SETUP_DONE"
+	keyVersion      = "COMPUTRONIUM_VERSION"
 )
 
 // readEnv parses KEY=VALUE lines; a missing file is empty.

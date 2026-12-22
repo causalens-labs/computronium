@@ -55,7 +55,7 @@ makes `compc self edit` stop with "stale checkout": copy your edits out, `rm -rf
 ### Inherited files
 
 `~/proposal` holds only your own SOP files. The rest you inherit from the platform's default SOP at each run, so its
-changes reach you with no revision; its scripts (`run.sh`, `setup.sh`) come from your image, so a changed one reaches
+changes reach you with no revision; its scripts (`run.sh`, `setup.sh`, `teardown.sh`) come from your image, so a changed one reaches
 you only once your image is rebuilt. `compc sop list` marks the inherited ones, `compc sop cat PATH` prints a file as the
 platform serves it now; for the scripts you actually run, see `compc sop files DIR`. To change an inherited file, copy it first: `compc sop cat PATH > ~/proposal/PATH`. It then stops following the
 platform: prefer `sop.env` and `prompts/job_PERSONA.md`. To follow it again, delete your copy. Job files are plain
@@ -90,6 +90,8 @@ The files, cheapest change first:
 - `run.sh` (or another single `run.*`): the lane run itself ([sop.md](sop.md#the-run-script)). It reads the prompts
   from `$COMPC_SOP_DIR` and runs harness. Edit it only when `sop.env` and the prompts cannot do it: a broken one breaks
   every later run.
+- `teardown.sh`: runs after each run, however it ended (`$COMPC_RUN_END`), and saves the lane's cache
+  ([sop.md](sop.md#the-runs-three-steps)).
 - `worker.yaml`: `compc self add-capability`, `remove-capability`, `add-integration`, `remove-integration` and
   `set-size` change most of it.
   - `integrations`: your tenant's integration slugs; adding or removing one adds or drops its capabilities on push
@@ -97,7 +99,7 @@ The files, cheapest change first:
   - `lane_env`: [Personas and lane env](#personas-and-lane-env).
   - `sandbox`: image, cpu, memory, capabilities in build order, mounts, `egress_hosts`, `build_egress_hosts`,
     `keep_seconds` ([vm.md](vm.md#kept-vms)).
-  - `timeout`: seconds a run may take.
+  - `timeout`: seconds a run may take, default 1800.
   - `reminders`: synced when the revision becomes current ([SKILL.md](SKILL.md#reminders)).
   - `connectors`: subscribe you to inbound connectors your integrations own, routing their events to your threads
     ([connectors.md](connectors.md)).

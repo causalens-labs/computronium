@@ -49,7 +49,7 @@ callback: harness decide --question "Does the user ask for legal advice?" --thre
    most 60s. Exit 0 allows the run; exit 1 rejects it, its trimmed stderr (else `reply`) being the reply.
 4. A rejected run never starts your model. Its turn records the message, a system message saying why, and the reply,
    which is posted, then a `rejected` element with the reason. `harness run` exits 7, which `run.sh` turns into a
-   succeeded run without saving the cache. Your model's own conversation never gets the turn, and a first turn that is
+   succeeded run. Your model's own conversation never gets the turn, and a first turn that is
    rejected leaves no session to resume.
 5. The `rejected` element closes the thread: it stays readable and listed (`rejected` in `compc threads list` and
    `show`), but refuses posts, drops connector events, deliveries and reminders, and never runs, until a developer or

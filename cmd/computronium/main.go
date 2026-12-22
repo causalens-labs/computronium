@@ -29,11 +29,13 @@ earlier run did are skipped, and an existing admin is logged in as instead. Ever
 bundled compc skill capability (it documents this release's compc CLI; --force, so it is always the bundle's) and imports
 agora's new and updated capabilities and integration templates, as Admin > Updates' "Import all" does, which leaves the
 compc skill out; when agora is unreachable or off (COMPC_AGORA_URL empty in secrets.env), or a row fails, it warns and
-Computronium starts anyway.
+Computronium starts anyway. The first start of a new version warns, before any service starts, that worker images may
+need a rebuild (Develop's "Build all necessary images").
 
 Children run in the order PostgreSQL, satchelfs and sandbox, the server (compc_service). Each is restarted when it crashes
-or fails its liveness probe for 40s, and stopped in reverse on Ctrl-C, SIGTERM or a closed terminal (SIGHUP), then
-the sandbox VMs are deleted; a second Ctrl-C or kill -9 leaves them running until the next start. Logs are in <dir>/logs.
+or fails its liveness probe for 40s. On Ctrl-C, SIGTERM or a closed terminal (SIGHUP), sandbox stops first, giving
+running workers up to 3 minutes to save their work, then the others in reverse, then the sandbox VMs are deleted; a
+second Ctrl-C or kill -9 leaves them running until the next start. Logs are in <dir>/logs.
 Delete <dir> to start over.`
 
 func main() {
@@ -42,8 +44,8 @@ func main() {
 		Use: "computronium", Short: "Run Computronium on this machine", Long: long + "\n\n" + personalUse, Args: cobra.NoArgs,
 		Version: buildinfo.String("computronium", changelog), SilenceErrors: true, SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if os.Geteuid() == 0 {
-				return errors.New("refusing to run as root: PostgreSQL and smolvm run as a normal user, so run it without sudo")
+			if err := checkNotAdmin(); err != nil {
+				return err
 			}
 			if dir == "" {
 				home, err := os.UserHomeDir()

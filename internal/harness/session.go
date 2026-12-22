@@ -70,7 +70,7 @@ type Turn struct {
 	// Result is the final assistant text of the turn.
 	Result string `json:"result,omitempty"`
 	Usage  *Usage `json:"usage,omitempty"`
-	// ContextTokens is the context window use after the turn, replaced each turn and never summed: reported for claude, pi and opencode,
+	// ContextTokens is the context window use after the turn, replaced each turn and never summed: reported for claude, pi, opencode, agy and dsh,
 	// an estimate for codex (previous turn's plus this turn's uncached input and output). Nil when unknown.
 	ContextTokens *int64 `json:"context_tokens,omitempty"`
 	Error         *Error `json:"error,omitempty"`

@@ -8,7 +8,7 @@ type SessionStart struct {
 	Model          string
 	Effort         string
 	Lean           bool
-	// SystemPrompt is the session's own prompt; unless lean, claude, codex, pi and opencode put their built-in prompt ahead of it.
+	// SystemPrompt is the session's own prompt; unless lean, claude, codex, pi, opencode and dsh put their built-in prompt ahead of it, and agy part of its own.
 	SystemPrompt string
 	// Skills are the skill names the session links; MCPServers the capability MCP servers it runs.
 	Skills     []string
