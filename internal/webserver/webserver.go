@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -84,9 +85,16 @@ func SetPrincipal(r *http.Request, principal string) {
 	}
 }
 
+// RequestLogOption changes what RequestLog's response line carries.
+type RequestLogOption int
+
+// OmitClientIP leaves client_ip out, for a service that promises to keep no IPs; ClientIP and the limiters still work.
+const OmitClientIP RequestLogOption = 1
+
 // RequestLog assigns a request ID, scopes the logger to it, records ClientIP, recovers panics, and logs every response.
-// The response line carries client_ip, user_agent, bytes and principal; trace_id and span_id come from NewLogger's handler.
-func RequestLog(logger *slog.Logger, next http.Handler) http.Handler {
+// The response line carries client_ip (unless OmitClientIP), user_agent, bytes and principal; trace_id and span_id come from NewLogger's handler.
+func RequestLog(logger *slog.Logger, next http.Handler, options ...RequestLogOption) http.Handler {
+	omitIP := slices.Contains(options, OmitClientIP)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		id, err := uuid.NewV7()
@@ -112,7 +120,10 @@ func RequestLog(logger *slog.Logger, next http.Handler) http.Handler {
 		}
 		attrs := []any{
 			"method", r.Method, "route", route(req), "status", writer.status, "duration", time.Since(start),
-			"client_ip", remoteHost(r.RemoteAddr), "user_agent", truncate(r.UserAgent(), maxUserAgentLen), "bytes", writer.bytes,
+			"user_agent", truncate(r.UserAgent(), maxUserAgentLen), "bytes", writer.bytes,
+		}
+		if !omitIP {
+			attrs = append(attrs, "client_ip", remoteHost(r.RemoteAddr))
 		}
 		if *principal != "" {
 			attrs = append(attrs, "principal", *principal)

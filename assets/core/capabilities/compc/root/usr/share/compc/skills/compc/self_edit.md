@@ -96,6 +96,9 @@ The files, cheapest change first:
   `set-size` change most of it.
   - `integrations`: your tenant's integration slugs; adding or removing one adds or drops its capabilities on push
     ([integrations.md](integrations.md)).
+  - `actions`: slugs of the tenant's actions you may call ([actions.md](actions.md))
+  - `escalation_profiles`: extra access you may ask for: `slug`, `description`, `integrations`, `egress_hosts`, `actions`,
+    `max_seconds` ([approvals.md](approvals.md#escalation-profiles))
   - `lane_env`: [Personas and lane env](#personas-and-lane-env).
   - `sandbox`: image, cpu, memory, capabilities in build order, mounts, `egress_hosts`, `build_egress_hosts`,
     `keep_seconds` ([vm.md](vm.md#kept-vms)).

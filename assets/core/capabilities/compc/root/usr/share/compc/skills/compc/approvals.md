@@ -24,7 +24,7 @@ wakes this thread. On waking, run `compc approvals verify ID` before acting, and
 
 ## Escalation profiles
 
-A profile is a set of extra secrets and egress hosts a developer defined for you. `compc profiles list` shows the ones
+A profile is a set of extra secrets, egress hosts and [actions](actions.md) a developer defined for you. `compc profiles list` shows the ones
 you can request, with their maximum duration, and `compc profiles show SLUG` the details. Ask with
 `--profile SLUG --for DURATION`; without `--for`, or for longer, you get the maximum. The approval expires
 then. Profiles never change: one is added or removed whole, under `escalation_profiles` in your config. To get a new
@@ -32,17 +32,19 @@ one, propose it like any config change (`compc self edit`, then `compc self push
 you cannot approve a privilege change yourself.
 
 Once approved, the escalation starts on this thread's next run: the VM restarts with the profile's secrets and hosts,
-keeping its disk, until the approval expires. It applies to this thread only; other threads keep the base. Your
+keeping its disk, until the approval expires. It applies to this thread only; other threads keep the base. Only the
+profile approved last is in force: another one approved replaces it, its actions included. Your
 `<vm>` block then shows `escalated: profile SLUG until TIME (approval ID)`. Credential secrets work as your base ones,
 as placeholders swapped on HTTPS to their hosts, ssh_key ones sign through the run's `SSH_AUTH_SOCK` (`ssh-add -l` lists
 them); read env secrets with `compc secrets exec BUNDLE -- CMD`
 (`compc integrations get SLUG` names the bundles). The decision wakes this thread, so its next run is the escalated one.
 
-Only secrets and hosts arrive. The profile's integrations bring no capabilities or tools. A tool you need, like
-`gcloud` or `gh`, must already be in your base config: add its capability first
+You may call its actions at once, also from the run that is going on. In the VM only secrets and hosts arrive: the
+profile's integrations bring no capabilities or tools. A tool you need, like `gcloud` or `gh`, must already be in your
+base config: add its capability first
 (`compc capabilities search TOOL`, then `compc self add-capability`).
 
-At expiry, or when a developer ends the escalation early, any run still going is stopped (its teardown still runs) and
+At expiry, or when a developer ends the escalation early or the thread is archived, any run still going is stopped (its teardown still runs) and
 the next run returns the VM to its base profile, keeping its disk. Env secrets you read in plain text are not taken
 back: a tool that saved one to the disk (gcloud, gh) keeps it. Don't save them on purpose, and log tools out before the
 escalation ends. No run starts escalated in its last 2 minutes. Finish the escalated work well

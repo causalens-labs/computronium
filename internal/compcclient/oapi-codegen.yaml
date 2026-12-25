@@ -153,6 +153,18 @@ output-options:
     - create-worker
     - clone-worker
     - get-worker
+    - list-action-vms
+    - create-action-vm
+    - upload-action-bundle
+    - list-actions
+    - get-action
+    - call-action
+    - get-action-call
+    - notify-action-call
+    - list-action-calls
+    - get-action-call-logs
+    - get-running-action-call
+    - put-action-call-output
     - update-worker
     - delete-worker
     - list-worker-grants
@@ -191,6 +203,7 @@ output-options:
     - request-approval
     - list-approvals
     - get-approval
+    - decide-action-call
     - decide-approval
     - cancel-approval
     - end-escalation

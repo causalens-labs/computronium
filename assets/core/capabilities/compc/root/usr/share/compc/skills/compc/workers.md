@@ -37,7 +37,8 @@ compc workers get triage     # groups ready, image unbuilt -> queued -> building
   each lane's next run gets a fresh VM, as a kept VM is reused only at the same size. Secrets, SOP files (`setup.sh`,
   prompts), mounts and `egress_hosts` reach each lane run at its start, so changing them never rebuilds.
 - A failed build is not retried by itself. `compc workers rebuild-image triage` (Rebuild image on the About page; a
-  human member who may use the worker or a developer may run it, a member worker may not) builds again from the
+  human member who may use the worker or a developer may run it, a member worker only for the
+  [action VM](actions.md) of an action it may call) builds again from the
   current revision with the same inputs, e.g. after a fix outside the revision, a moved base image tag, a Computronium
   deploy. Running lane runs keep their image, and new ones start on the last built image, with the revision it was
   built for, until the new one is built. Moving `latest` or replacing a version the image's refs name, or a Computronium deploy
@@ -88,7 +89,7 @@ open are background threads, out of the default list.
 compc delegate triage "Sort issue 12" "Please sort it."   # prints 1
 compc delegate triage "Sort Q4" "Please sort it." --attach q4.csv   # the file first, then one wake
 compc threads show 1 --worker triage
-compc inbox                                   # threads you posted on or were @mentioned in, with news
+compc inbox                                   # threads with news you posted on or were @mentioned in, calls to approve
 compc threads list --background --worker triage   # its background threads too
 ```
 

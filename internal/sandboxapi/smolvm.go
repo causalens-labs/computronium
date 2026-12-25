@@ -60,9 +60,14 @@ type SmolvmConfig struct {
 // host-wide lock (1.32.4+). A machine boots, runs the agent through exec and is deleted with its disks.
 type SmolvmLauncher struct {
 	cfg SmolvmConfig
-	// packLocks holds one lock per pack, so a pack's first extraction happens once.
+	// packLocks holds one lock per pack, so its first extraction happens once, and one per base image, held by whoever
+	// downloads, reads, marks or prunes its packs.
 	packLocks   map[string]chan struct{}
 	packLocksMu sync.Mutex
+	// baseFailed is when making a base image's pack last failed, by its key; packLocksMu guards it.
+	baseFailed map[string]time.Time
+	// baseBackoff and baseTimeout are basePackBackoff and basePackTimeout, shorter in tests.
+	baseBackoff, baseTimeout time.Duration
 }
 
 // NewSmolvmLauncher checks cfg and returns a launcher.
@@ -85,7 +90,10 @@ func NewSmolvmLauncher(cfg SmolvmConfig) (*SmolvmLauncher, error) {
 		return nil, fmt.Errorf("resolve packs dir: %w", err)
 	}
 	cfg.PacksDir = packsDir
-	return &SmolvmLauncher{cfg: cfg, packLocks: map[string]chan struct{}{}, packLocksMu: sync.Mutex{}}, nil
+	return &SmolvmLauncher{
+		cfg: cfg, packLocks: map[string]chan struct{}{}, packLocksMu: sync.Mutex{},
+		baseFailed: map[string]time.Time{}, baseBackoff: basePackBackoff, baseTimeout: basePackTimeout,
+	}, nil
 }
 
 // checkSmolvmDisks fails when smolvm can format no disk: it copies new disks from the release's templates, next to
@@ -118,8 +126,8 @@ func (l *SmolvmLauncher) packFile(id string) string {
 	return filepath.Join(l.cfg.PacksDir, id+packFileExt)
 }
 
-// basePackFile holds the previous pack while a FromPrevious build runs from it.
-func (l *SmolvmLauncher) basePackFile(id string) string {
+// previousPackFile holds the previous pack while a FromPrevious build runs from it.
+func (l *SmolvmLauncher) previousPackFile(id string) string {
 	return filepath.Join(l.cfg.PacksDir, id+".base"+packFileExt)
 }
 
@@ -149,22 +157,47 @@ func (l *SmolvmLauncher) smolvm(ctx context.Context, log io.Writer, env []string
 	return stdout.Bytes(), nil
 }
 
-// createFromPack runs a machine create from an image's pack under that pack's lock, so its first extraction happens once.
-func (l *SmolvmLauncher) createFromPack(ctx context.Context, imageID string, env []string, args ...string) error {
-	l.packLocksMu.Lock()
-	lock, ok := l.packLocks[imageID]
-	if !ok {
-		lock = make(chan struct{}, 1)
-		l.packLocks[imageID] = lock
-	}
-	l.packLocksMu.Unlock()
+// lockPack takes the lock of pack id and returns its release.
+func (l *SmolvmLauncher) lockPack(ctx context.Context, id string) (unlock func(), err error) {
+	lock := l.packLock(id)
 	select {
 	case lock <- struct{}{}:
-		defer func() { <-lock }()
+		return func() { <-lock }, nil
 	case <-ctx.Done():
-		return fmt.Errorf("wait for pack %s lock: %w", imageID, ctx.Err())
+		return nil, fmt.Errorf("wait for pack %s lock: %w", id, ctx.Err())
 	}
-	_, err := l.smolvm(ctx, nil, env, args...)
+}
+
+// tryLockPack is lockPack without waiting; ok is false when the lock is taken.
+func (l *SmolvmLauncher) tryLockPack(id string) (unlock func(), ok bool) {
+	lock := l.packLock(id)
+	select {
+	case lock <- struct{}{}:
+		return func() { <-lock }, true
+	default:
+		return nil, false
+	}
+}
+
+func (l *SmolvmLauncher) packLock(id string) chan struct{} {
+	l.packLocksMu.Lock()
+	defer l.packLocksMu.Unlock()
+	lock, ok := l.packLocks[id]
+	if !ok {
+		lock = make(chan struct{}, 1)
+		l.packLocks[id] = lock
+	}
+	return lock
+}
+
+// createFromPack runs a machine create from an image's pack under that pack's lock, so its first extraction happens once.
+func (l *SmolvmLauncher) createFromPack(ctx context.Context, imageID string, env []string, args ...string) error {
+	unlock, err := l.lockPack(ctx, imageID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = l.smolvm(ctx, nil, env, args...)
 	return err
 }
 
@@ -335,7 +368,7 @@ func buildCreateArgs(machine string, spec ImageSpec, base, netBackend string) []
 	return append(append(args, resourceArgs(spec.CPU, spec.MemoryBytes, spec.DiskBytes)...), "--", "sleep", "infinity")
 }
 
-// Build creates a machine from the base image, or from the image's pack when spec.FromPrevious, installs the agent and worker, extracts the layers, runs the build command
+// Build creates a machine from the base image's pack, or from the image's own when spec.FromPrevious, installs the agent and worker, extracts the layers, runs the build command
 // as root, then packs it.
 // The storage disk is not packed: each command gets a fresh one, which also holds the root filesystem's writes.
 func (l *SmolvmLauncher) Build(ctx context.Context, spec ImageSpec, log io.Writer) (size int64, err error) {
@@ -349,15 +382,21 @@ func (l *SmolvmLauncher) Build(ctx context.Context, spec ImageSpec, log io.Write
 		_, serr := l.smolvm(ctx, log, nil, args...)
 		return serr
 	}
-	base := ""
-	if spec.FromPrevious {
+	previous := ""
+	switch {
+	case spec.FromPrevious:
 		// The previous pack moves aside, so the new one takes its path.
-		base = l.basePackFile(spec.ID)
-		if err = os.Rename(l.packFile(spec.ID), base); err != nil {
+		previous = l.previousPackFile(spec.ID)
+		if err = os.Rename(l.packFile(spec.ID), previous); err != nil {
 			return 0, fmt.Errorf("move the previous pack aside: %w", err)
 		}
+		err = smol(buildCreateArgs(machine, spec, previous, l.cfg.NetBackend)...)
+	case localImage(spec.BaseImage):
+		err = smol(buildCreateArgs(machine, spec, "", l.cfg.NetBackend)...)
+	default:
+		err = l.createOnBase(ctx, machine, spec, log)
 	}
-	if err = smol(buildCreateArgs(machine, spec, base, l.cfg.NetBackend)...); err != nil {
+	if err != nil {
 		return 0, err
 	}
 	if err = smol("machine", "start", "--name", machine); err != nil {
@@ -399,9 +438,9 @@ func (l *SmolvmLauncher) Build(ctx context.Context, spec ImageSpec, log io.Write
 	if err = l.remove(ctx, machine); err != nil {
 		return 0, err
 	}
-	if base != "" {
+	if previous != "" {
 		// The previous pack and its extraction go before the new pack's is made.
-		if err = l.removePack(ctx, base); err != nil {
+		if err = l.removePack(ctx, previous); err != nil {
 			return 0, err
 		}
 	}
@@ -424,7 +463,7 @@ func (l *SmolvmLauncher) RemoveImage(ctx context.Context, id string) error {
 	delete(l.packLocks, id)
 	l.packLocksMu.Unlock()
 	err := errors.Join(l.remove(ctx, l.buildMachine(id)), l.remove(ctx, l.warmMachine(id)))
-	for _, path := range []string{l.packFile(id), l.basePackFile(id)} {
+	for _, path := range []string{l.packFile(id), l.previousPackFile(id)} {
 		err = errors.Join(err, l.removePack(ctx, path))
 	}
 	if rmErr := os.Remove(filepath.Join(l.cfg.PacksDir, id)); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
@@ -670,7 +709,8 @@ func (l *SmolvmLauncher) Connect(ctx context.Context, id, kind string) (io.ReadW
 	return startConn(cmd)
 }
 
-// Cleanup deletes every machine with the service's prefix: an earlier run's commands and builds never resume.
+// Cleanup deletes every machine with the service's prefix and unfinished base packs: an earlier run's commands and
+// builds never resume.
 func (l *SmolvmLauncher) Cleanup(ctx context.Context) error {
 	all, err := l.machines(ctx)
 	if err != nil {
@@ -681,5 +721,5 @@ func (l *SmolvmLauncher) Cleanup(ctx context.Context) error {
 			err = errors.Join(err, l.remove(ctx, name))
 		}
 	}
-	return err
+	return errors.Join(err, l.removeUnfinishedBases("*"))
 }

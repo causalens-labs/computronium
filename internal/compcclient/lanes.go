@@ -169,9 +169,12 @@ func (c *Client) ListLaneRunSSHKeys(ctx context.Context) (SSHKeyList, error) {
 
 // SignLaneRunSSHKey has compc sign data with the granted ssh_key whose authorized_keys line is publicKey; flags are ssh-agent's.
 func (c *Client) SignLaneRunSSHKey(ctx context.Context, publicKey string, data []byte, flags uint32) (SSHSignature, error) {
+	return call[SSHSignature](ctx, c, http.MethodPost, apiPath("lane-run", "ssh-keys", "sign"), signBody(publicKey, data, flags))
+}
+
+func signBody(publicKey string, data []byte, flags uint32) SignSSHKeyBody {
 	f := SignSSHKeyBodyFlags(flags) // #nosec G115 -- ssh-agent flags are 0, 2 or 4.
-	body := SignSSHKeyBody{PublicKey: publicKey, Data: base64.StdEncoding.EncodeToString(data), Flags: &f}
-	return call[SSHSignature](ctx, c, http.MethodPost, apiPath("lane-run", "ssh-keys", "sign"), body)
+	return SignSSHKeyBody{PublicKey: publicKey, Data: base64.StdEncoding.EncodeToString(data), Flags: &f}
 }
 
 // lanePath is worker's lanes path, then more segments.

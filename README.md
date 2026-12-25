@@ -14,10 +14,6 @@ AI workers in sandboxes you own, with models you choose.</p>
   <a href="#whats-in-this-repo">What's in this repo</a>
 </p>
 
-> [!NOTE]
-> Computronium is in active development. If something breaks or you need a feature, open a
-> [GitHub issue](https://github.com/causalens-labs/computronium/issues).
-
 Computronium runs AI workers in sandboxes you own, with models you choose. Workers use the tools your team already has
 and get better at their jobs as you work with them. You can start with a single assistant and add more workers as you
 need them.

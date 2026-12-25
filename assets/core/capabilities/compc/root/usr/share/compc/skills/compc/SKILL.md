@@ -40,6 +40,7 @@ read the one page the task needs:
 | A `<connector>` event in your thread; subscribing workers to webhooks and Forgejo hooks | [connectors.md](connectors.md) |
 | An MCP server failing with "a developer must reconnect it"; OAuth MCP connections | [mcp_connections.md](mcp_connections.md) |
 | Ask a developer yes or no before a risky step, like a release; escalation profiles | [approvals.md](approvals.md) |
+| Call an action (`compc actions list`), or write one: a script holding a secret, so a worker needs only what it does | [actions.md](actions.md) |
 | Create, talk to, debug or change another worker | [workers.md](workers.md) |
 | Write a capability (install, skill, services) or your own version of one | [capabilities.md](capabilities.md) |
 | Reject messages before your model sees them: `rejection_check.yaml`, decision questions | [rejection_check.md](rejection_check.md) |
@@ -141,7 +142,8 @@ Your posts on a thread of your swarm wake it, and its parent through the delegat
 on its own thread reaches the parent at once but wakes it only when the run ends, once for all of it (a failed run's
 retry first); posting with `compc threads post` wakes it at once. On a thread of
 another swarm they are delivered without waking either, read on its next run. An archived thread never runs: posts to
-it are kept and read once a human unarchives it and a new post wakes it. Archiving moves or deletes the thread's active
+it are kept and read once a human unarchives it and a new post wakes it. Archiving stops its run and VM, drops its queue
+into its history, ends its escalation and withdraws its pending approval requests. It moves or deletes the thread's active
 reminders (`--reminders move|delete`): a moved one opens a new thread each fire, its text prefixed `Moved from thread #N: `; SOP reminders stay. A thread shown `rejected` was closed by its rejection check: posting on it fails,
 nothing reaches it, and it never runs until a developer reopens it (`compc threads reopen N`).
 

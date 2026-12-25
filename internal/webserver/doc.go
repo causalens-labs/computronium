@@ -14,7 +14,7 @@
 // RequestLog recovers handler panics (logged with request ID, route and stack, answered with a generic 500,
 // or the connection dropped if the response had started) and logs every 4xx/5xx with request ID, method,
 // route, status, duration, client IP, user agent, bytes, principal and trace ID. Auth middleware names the
-// principal with [SetPrincipal].
+// principal with [SetPrincipal]; a service that keeps no IPs passes [OmitClientIP].
 //
 // # Errors
 //

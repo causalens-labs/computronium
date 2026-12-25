@@ -1,5 +1,11 @@
 # satchelfs_service changelog
 
+## 2026.12.25
+
+### Changed
+
+- No user-visible changes; released with Computronium 2026.12.25.
+
 ## 2026.12.22
 
 ### Changed

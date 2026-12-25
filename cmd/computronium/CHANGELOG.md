@@ -1,5 +1,33 @@
 # computronium changelog
 
+## 2026.12.25
+
+### Highlights
+
+- **Actions: let workers do one thing with a secret, not everything.** An action is a script that holds a secret and
+  that workers call by name: a worker can mail ops@ or deploy your app without ever seeing the key. Workers can write
+  actions themselves, and a developer reviews every change before it runs.
+- **You approve the exact call.** Name an action's approvers and each call waits until one of them says yes, with its
+  input and files in view. Decide in your inbox, on the thread or on the call's page, and developers can follow its logs
+  live.
+- **See who can do what.** Home now shows your actions as a table and a graph: which workers may call them, which need
+  an escalation first, and who approves each call.
+- **Always know what a thread is waiting for.** A queued thread says why: its image is building, its worker is busy
+  elsewhere, or its node is full or not responding.
+
+### Also new
+
+- Escalation requests list the secrets, hosts and actions they grant before you approve, and profiles can grant actions.
+- Actions can use SSH: plain `ssh` and `git` log in while the key itself stays out of the VM.
+- A run's status is one calm line that opens a card with what it's doing, Cancel and its full log.
+- Archiving a thread closes everything open on it: its run, approval requests, escalation and VM.
+- Worker images build from a local copy of their base image, so builds go on when a public registry is rate-limiting.
+
+### Upgrading
+
+Database migrations 00045–00047 run on start. Worker images show as out of date after the upgrade: click "Build all
+necessary images" on Develop to rebuild them.
+
 ## 2026.12.22
 
 ### Highlights

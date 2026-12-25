@@ -800,6 +800,7 @@ type Command struct {
 	ID              string      `json:"id"`
 	ImageID         string      `json:"image_id"`
 	State           string      `json:"state" enum:"queued,running,finished,cancelled,failed,lost" doc:"finished: the agent ran every phase (see each result); failed and lost: the sandbox itself failed (see error)"`
+	QueuedReason    string      `json:"queued_reason,omitempty" enum:"image_building,slots_busy,no_room,vm_stopping" doc:"While queued: its image is not built yet, commands use all the image's replicas, the node has no room for its VM, or an idle VM is stopping to free either; one behind another in line waits for what that one does; absent until the queue looked at it"`
 	ExitCode        *int        `json:"exit_code,omitempty" doc:"Of the command phase, when it exited"`
 	CancelRequested bool        `json:"cancel_requested"`
 	Error           string      `json:"error,omitempty"`
@@ -831,12 +832,17 @@ type commandSpec struct {
 	Escalation  *Escalation `json:"escalation,omitempty"`
 }
 
-func commandView(c gen.Command) Command {
+func (s *Service) commandView(c gen.Command) Command {
 	out := Command{
-		ID: c.ID, ImageID: c.ImageID, State: c.State, ExitCode: nil, CancelRequested: c.CancelRequested == 1, Error: c.Error,
+		ID: c.ID, ImageID: c.ImageID, State: c.State, QueuedReason: "", ExitCode: nil, CancelRequested: c.CancelRequested == 1, Error: c.Error,
 		Setup: nil, Command: nil, Teardown: nil,
 		CreatedAt: parseTime(c.CreatedAt), StartedAt: parseNullTime(c.StartedAt), EndedAt: parseNullTime(c.EndedAt), Build: nil,
 		EgressHosts: nil, Keep: nil, Escalation: nil, SandboxID: c.SandboxID.String,
+	}
+	if c.State == sandboxdb.CommandQueued {
+		s.mu.Lock()
+		out.QueuedReason = s.waits[c.ID].reason
+		s.mu.Unlock()
 	}
 	if c.Build.Valid {
 		out.Build = &c.Build.Int64
@@ -945,9 +951,9 @@ func (s *Service) createCommand(ctx context.Context, in *createCommandIn) (*crea
 		return nil, fail(ctx, err)
 	}
 	if !created {
-		return &createCommandOut{Status: http.StatusOK, Body: commandView(c)}, nil
+		return &createCommandOut{Status: http.StatusOK, Body: s.commandView(c)}, nil
 	}
-	return &createCommandOut{Status: http.StatusCreated, Body: commandView(c)}, nil
+	return &createCommandOut{Status: http.StatusCreated, Body: s.commandView(c)}, nil
 }
 
 type listCommandsIn struct {
@@ -963,7 +969,7 @@ func (s *Service) listCommands(ctx context.Context, in *listCommandsIn) (*struct
 	if err != nil {
 		return nil, fail(ctx, fmt.Errorf("list commands: %w", err))
 	}
-	return &struct{ Body Page[Command] }{pageOf(rows, in.Limit, func(c gen.Command) string { return c.ID }, commandView)}, nil
+	return &struct{ Body Page[Command] }{pageOf(rows, in.Limit, func(c gen.Command) string { return c.ID }, s.commandView)}, nil
 }
 
 func (s *Service) getCommand(ctx context.Context, in *idIn) (*struct{ Body Command }, error) {
@@ -971,7 +977,7 @@ func (s *Service) getCommand(ctx context.Context, in *idIn) (*struct{ Body Comma
 	if err != nil {
 		return nil, fail(ctx, found(err, "command"))
 	}
-	return &struct{ Body Command }{commandView(c)}, nil
+	return &struct{ Body Command }{s.commandView(c)}, nil
 }
 
 func (s *Service) postCancel(ctx context.Context, in *idIn) (*struct{ Body Command }, error) {
@@ -982,7 +988,7 @@ func (s *Service) postCancel(ctx context.Context, in *idIn) (*struct{ Body Comma
 	if err != nil {
 		return nil, fail(ctx, found(err, "command"))
 	}
-	return &struct{ Body Command }{commandView(c)}, nil
+	return &struct{ Body Command }{s.commandView(c)}, nil
 }
 
 type getLogIn struct {
@@ -1047,7 +1053,7 @@ func (s *Service) getActivity(ctx context.Context, in *activityIn) (*struct{ Bod
 		out.Images[i] = imageView(img)
 	}
 	for i, c := range cmds {
-		out.Commands[i] = commandView(c)
+		out.Commands[i] = s.commandView(c)
 	}
 	return &struct{ Body Activity }{out}, nil
 }

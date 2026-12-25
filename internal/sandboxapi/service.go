@@ -94,12 +94,29 @@ type Service struct {
 	// buildLogs holds building images' output so far, which the build log answers until the build records it.
 	buildLogs map[string]*tailBuffer
 
+	// waits is why each queued command did not start in the dispatcher's last pass, and since when it waits.
+	waits map[string]commandWait
+
 	// hooks sends on_end requests.
 	hooks *http.Client
 	// bindKey keys kept sandboxes' bindings; it dies with the process, as do the sandboxes.
 	bindKey []byte
 	// draining is set by Drain: nothing new starts or is accepted.
 	draining atomic.Bool
+}
+
+// Why a queued command waits, as the API's queued_reason.
+const (
+	waitImage    = "image_building"
+	waitReplica  = "slots_busy"
+	waitRoom     = "no_room"
+	waitStopping = "vm_stopping"
+)
+
+// commandWait is a queued command's wait: why, and since when.
+type commandWait struct {
+	reason string
+	since  time.Time
 }
 
 // runningCommand is a running command's live state.
@@ -143,7 +160,7 @@ func Start(ctx context.Context, cfg Config) (*Service, error) {
 	s := &Service{
 		cfg: cfg, q: gen.New(cfg.DB), bg: errgroup.Group{},
 		wake: make(chan struct{}, 1), sweep: make(chan struct{}, 1),
-		enqueueMu: sync.Mutex{}, mu: sync.Mutex{}, inputs: map[string]commandInput{}, onEnd: map[string]hook{}, builds: map[string]buildInput{}, running: map[string]*runningCommand{},
+		enqueueMu: sync.Mutex{}, mu: sync.Mutex{}, inputs: map[string]commandInput{}, onEnd: map[string]hook{}, builds: map[string]buildInput{}, running: map[string]*runningCommand{}, waits: map[string]commandWait{},
 		buildLogs: map[string]*tailBuffer{},
 		hooks:     noRedirects(webclient.New(webclient.WithTimeout(5*time.Second), webclient.WithRetry(2, time.Second, webclient.RetryWrites()))),
 		bindKey:   make([]byte, 32), draining: atomic.Bool{},
@@ -240,10 +257,32 @@ func (s *Service) dispatch(ctx context.Context) {
 	}
 }
 
-// dispatchOnce is the only place builds and commands start, so the capacity it sums cannot grow under it.
+// dispatchOnce starts what it can, then keeps why each command left queued waits.
 func (s *Service) dispatchOnce(ctx context.Context) error {
 	if s.draining.Load() {
 		return nil
+	}
+	waits := map[string]string{}
+	err := s.startQueued(ctx, waits)
+	if errors.Is(err, errIdleGone) {
+		// The next pass plans the command again, keeping it first in line; until then the last pass's waits stand.
+		s.poke()
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	s.setWaits(ctx, waits)
+	return nil
+}
+
+// startQueued is the only place builds and commands start, so the capacity it sums cannot grow under it. It fills waits with
+// why each command it leaves queued waits; those behind the first in line wait for what that one does.
+func (s *Service) startQueued(ctx context.Context, waits map[string]string) error {
+	hold := func(cmds []gen.Command, reason string) {
+		for _, c := range cmds {
+			waits[c.ID] = reason
+		}
 	}
 	builds, err := s.q.QueuedImages(ctx)
 	if err != nil {
@@ -265,7 +304,9 @@ func (s *Service) dispatchOnce(ctx context.Context) error {
 		need := Capacity{CPU: img.Cpu, MemoryBytes: img.MemoryBytes, DiskBytes: img.DiskBytes}
 		if !used.add(need).within(s.cfg.Capacity) {
 			// A build that does not fit holds back the commands too, so it is never starved.
-			return s.makeRoom(ctx, need, "")
+			stopping, roomErr := s.makeRoom(ctx, need, "")
+			hold(queued, roomWait(stopping))
+			return roomErr
 		}
 		started, startErr := s.startBuild(ctx, img)
 		if startErr != nil {
@@ -277,7 +318,7 @@ func (s *Service) dispatchOnce(ctx context.Context) error {
 	}
 	// claimed counts the commands of this pass waiting on a replica, free or in release, per image.
 	images, claimed := map[string]gen.Image{}, map[string]int64{}
-	for _, c := range queued {
+	for i, c := range queued {
 		img, ok := images[c.ImageID]
 		if !ok {
 			if img, err = s.q.GetImage(ctx, c.ImageID); err != nil {
@@ -287,6 +328,7 @@ func (s *Service) dispatchOnce(ctx context.Context) error {
 		}
 		switch img.State {
 		case sandboxdb.ImageUnbuilt, sandboxdb.ImageQueued, sandboxdb.ImageBuilding:
+			waits[c.ID] = waitImage
 			continue
 		case sandboxdb.ImageFailed, sandboxdb.ImageDeleting:
 			s.end(ctx, c.ID, sandboxdb.CommandFailed, nil, "image "+img.State)
@@ -300,6 +342,7 @@ func (s *Service) dispatchOnce(ctx context.Context) error {
 		sb, err := s.plan(ctx, img, c)
 		if errors.Is(err, errIdleStopping) {
 			// The sweeper pokes the queue once the stop ends, and the command stays first in line meanwhile.
+			hold(queued[i:], waitStopping)
 			return nil
 		}
 		if err != nil {
@@ -312,8 +355,13 @@ func (s *Service) dispatchOnce(ctx context.Context) error {
 			need.DiskBytes = 0
 		}
 		if !holds && running[img.ID]+claimed[img.ID] >= img.Replicas {
-			if err = s.freeReplica(ctx, img, claimed[img.ID]); err != nil {
-				return err
+			stopping, freeErr := s.freeReplica(ctx, img, claimed[img.ID])
+			if freeErr != nil {
+				return freeErr
+			}
+			waits[c.ID] = waitReplica
+			if stopping {
+				waits[c.ID] = waitStopping
 			}
 			// This command claims the free replica or release in flight, so the image's next blocked command frees another.
 			claimed[img.ID]++
@@ -321,14 +369,11 @@ func (s *Service) dispatchOnce(ctx context.Context) error {
 		}
 		if !holds && !used.add(need).within(s.cfg.Capacity) {
 			// The oldest command that does not fit waits first, so smaller later ones never starve it.
-			return s.makeRoom(ctx, need, sb.protect())
+			stopping, roomErr := s.makeRoom(ctx, need, sb.protect())
+			hold(queued[i:], roomWait(stopping))
+			return roomErr
 		}
 		started, err := s.start(ctx, img, c, sb)
-		if errors.Is(err, errIdleGone) {
-			// The next pass plans the command again, keeping it first in line.
-			s.poke()
-			return nil
-		}
 		if err != nil {
 			return err
 		}
@@ -338,6 +383,36 @@ func (s *Service) dispatchOnce(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// roomWait is why a command that does not fit waits, stopping being whether an idle VM stops to make it fit.
+func roomWait(stopping bool) string {
+	if stopping {
+		return waitStopping
+	}
+	return waitRoom
+}
+
+// setWaits replaces why each queued command waits, logging those that began or stopped waiting.
+func (s *Service) setWaits(ctx context.Context, reasons map[string]string) {
+	now, waits := time.Now(), make(map[string]commandWait, len(reasons))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, reason := range reasons {
+		w, ok := s.waits[id]
+		if !ok {
+			w.since = now
+			s.cfg.Logger.InfoContext(ctx, "command waits", "command", id, "reason", reason)
+		}
+		w.reason = reason
+		waits[id] = w
+	}
+	for id, w := range s.waits {
+		if _, ok := waits[id]; !ok {
+			s.cfg.Logger.InfoContext(ctx, "command stopped waiting", "command", id, "waited", now.Sub(w.since).Round(time.Millisecond))
+		}
+	}
+	s.waits = waits
 }
 
 // sandboxRun is the sandbox a command runs in: a fresh one unless reused, kept afterwards when keep is set.

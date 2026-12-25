@@ -65,8 +65,8 @@ revision or a rebuild. Kinds:
   Its public keys (`compc secrets set --public`) stay real values, which `compc secrets exec` adds (`--granted`, or `--keys KEY`).
 - `ssh_key`: one unencrypted `SSH_PRIVATE_KEY` (`ssh-keygen -p -N ''` removes a passphrase). Nobody reads it back;
   Computronium derives `SSH_PUBLIC_KEY` and `SSH_FINGERPRINT`, and signs with it for a granted worker's lane runs
-  through `SSH_AUTH_SOCK` (`ssh-add -l` lists them): the private key never enters the VM. A developer creates it
-  in a custom integration, rotates it with `compc secrets set deploy-key SSH_PRIVATE_KEY < id_ed25519_new`, and
+  and an action VM's calls through `SSH_AUTH_SOCK` (`ssh-add -l` lists them): the private key never enters the VM. A developer
+  creates it in a custom integration, rotates it with `compc secrets set deploy-key SSH_PRIVATE_KEY < id_ed25519_new`, and
   registers `compc secrets get deploy-key SSH_PUBLIC_KEY` with the git host. Git over SSH also needs that host (e.g.
   `github.com`) in the worker's egress hosts ([workers.md](workers.md#egress-and-credentials)).
 

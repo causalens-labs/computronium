@@ -36,7 +36,7 @@ func (c *Client) GetPlatformConfig(ctx context.Context) (PlatformConfig, error) 
 	return call[PlatformConfig](ctx, c, http.MethodGet, "/api/platform/config", nil)
 }
 
-// SetBlobStore points new capability payloads at a storage node's bucket group.
+// SetBlobStore points new capability payloads, action scripts and calls' files at a storage node's bucket group.
 func (c *Client) SetBlobStore(ctx context.Context, node, group string) (PlatformConfig, error) {
 	return call[PlatformConfig](ctx, c, http.MethodPut, "/api/platform/config/blob-store", BlobStore{Node: node, BucketGroup: group})
 }

@@ -1,5 +1,17 @@
 # sandbox_service changelog
 
+## 2026.12.25
+
+### Changed
+
+- Image builds start from a local smolvm pack of their base image, refreshed after a week and kept in use while the
+  registry fails or rate-limits.
+- A queued command reports why it waits, and the log says when it starts and stops waiting.
+
+### Fixed
+
+- Builds that start together no longer fail with "changed while it was being verified".
+
 ## 2026.12.22
 
 ### Added

@@ -57,11 +57,12 @@ func (s *Service) readReleases(ctx context.Context) (releases, error) {
 
 // makeRoom evicts idle kept sandboxes, least recently used first, so that need fits once their releases end: it removes
 // stopped ones, then standbys, for disk, and stops standbys for cpu and memory. It evicts nothing when the releases in
-// flight already make need fit, or when evicting every idle sandbox but protect would not.
-func (s *Service) makeRoom(ctx context.Context, need Capacity, protect string) error {
+// flight already make need fit, or when evicting every idle sandbox but protect would not; stopping is whether need fits
+// once releases end, those in flight or these.
+func (s *Service) makeRoom(ctx context.Context, need Capacity, protect string) (stopping bool, err error) {
 	r, err := s.readReleases(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	free, evictable := s.cfg.Capacity.sub(r.used), Capacity{CPU: 0, MemoryBytes: 0, DiskBytes: 0}
 	var standby, stopped []gen.Sandbox
@@ -80,8 +81,11 @@ func (s *Service) makeRoom(ctx context.Context, need Capacity, protect string) e
 			evictable = evictable.add(held(sb))
 		}
 	}
-	if need.within(free) || !need.within(free.add(evictable)) {
-		return nil
+	if need.within(free) {
+		return true, nil
+	}
+	if !need.within(free.add(evictable)) {
+		return false, nil
 	}
 	for _, sb := range slices.Concat(stopped, standby) {
 		if need.DiskBytes <= free.DiskBytes {
@@ -89,7 +93,7 @@ func (s *Service) makeRoom(ctx context.Context, need Capacity, protect string) e
 		}
 		ok, evictErr := s.removeIdle(ctx, sb.ID)
 		if evictErr != nil {
-			return evictErr
+			return false, evictErr
 		}
 		if ok {
 			free = free.add(held(sb))
@@ -101,21 +105,22 @@ func (s *Service) makeRoom(ctx context.Context, need Capacity, protect string) e
 		}
 		ok, evictErr := s.stopStandby(ctx, sb.ID)
 		if evictErr != nil {
-			return evictErr
+			return false, evictErr
 		}
 		if ok {
 			free = free.add(Capacity{CPU: sb.Cpu, MemoryBytes: sb.MemoryBytes, DiskBytes: 0})
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // freeReplica stops the image's least recently used standby for a command waiting on the image's replicas, unless the
-// releases in flight already free one; claimed is the replicas, free or in release, earlier commands of this pass took.
-func (s *Service) freeReplica(ctx context.Context, img gen.Image, claimed int64) error {
+// releases in flight already free one; claimed is the replicas, free or in release, earlier commands of this pass took;
+// stopping is whether one is or will be freed that way.
+func (s *Service) freeReplica(ctx context.Context, img gen.Image, claimed int64) (stopping bool, err error) {
 	r, err := s.readReleases(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	running, lru := r.running[img.ID]+claimed, ""
 	for _, sb := range r.idle {
@@ -128,10 +133,9 @@ func (s *Service) freeReplica(ctx context.Context, img gen.Image, claimed int64)
 		}
 	}
 	if running < img.Replicas || lru == "" {
-		return nil
+		return running < img.Replicas, nil
 	}
-	_, err = s.stopStandby(ctx, lru)
-	return err
+	return s.stopStandby(ctx, lru)
 }
 
 // stopStandby marks a standby stopping for the sweeper to stop; false when it was no longer a standby.
